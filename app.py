@@ -197,9 +197,28 @@ def is_old_token(given: str) -> bool:
 
 
 LINK_BASE = ""        # למשל https://host:5000/ ; נקבע ב-main
+LINK_PORT = 0         # ב---public: הקישור נבנה מה-IP החיצוני הנוכחי ולא מהשם ב-DNS
+
+
+def public_ip() -> Optional[str]:
+    """ה-IP החיצוני של הבית כרגע (משתנה מדי פעם), או None אם לא הצלחתי לברר."""
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+        try:
+            r = requests.get(url, timeout=6)
+            ip = r.text.strip()
+            if r.ok and ipaddress.ip_address(ip).version == 4:
+                return ip
+        except Exception:
+            continue
+    return None
 
 
 def fresh_link() -> str:
+    global LINK_BASE
+    if LINK_PORT:
+        ip = public_ip()
+        if ip:
+            LINK_BASE = f"https://{ip}:{LINK_PORT}/"
     return f"{LINK_BASE}?t={rotate_token()}"
 
 
@@ -2802,7 +2821,7 @@ class _SafeStream:
 
 
 def main() -> int:
-    global LIVE, REMOTE, PUBLIC, LINK_BASE
+    global LIVE, REMOTE, PUBLIC, LINK_BASE, LINK_PORT
     sys.stdout, sys.stderr = _SafeStream(sys.stdout), _SafeStream(sys.stderr)
     LIVE = "--live" in sys.argv
     PUBLIC = "--public" in sys.argv
@@ -2823,7 +2842,8 @@ def main() -> int:
         load_env()
         host, ctx = start_public(port)
         print(f"המסך רץ. במחשב הזה:  http://127.0.0.1:{LOCAL_PORT}")
-        LINK_BASE = f"https://{host}:{port}/"
+        LINK_BASE = f"https://{host}:{port}/"      # גיבוי אם לא הצלחתי לברר את ה-IP
+        LINK_PORT = port                             # הקישור לטלגרם עם ה-IP החיצוני
         link = fresh_link()
         print("\nגישה מבחוץ (HTTPS, טוקן או מכשיר מאושר). פתח פעם אחת בכל מכשיר:")
         print(f"  {link}")
