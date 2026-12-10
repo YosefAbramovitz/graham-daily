@@ -239,6 +239,28 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:30px}
     </table></div>
   </details>
 
+  <details class="win" id="w-book">
+    <summary><h2>תוכנית הספר · ניסוי</h2><span class="pill" id="c-book">…</span>
+      <span class="sm" id="book-asof"></span></summary>
+    <div class="card swinghead">
+      <p class="sm" style="margin:0 0 6px"><b>לפי "הקוד הטכני" (זיו סגל):</b> SPY מעל ממוצע 200. מניה במגמה עולה
+        (מעל ממוצע 200, ממוצע 50 מעל 200 ועולה) וחזקה מ-SPY בחצי השנה האחרונה, שירדה לממוצע 20 וחזרה מעליו.
+        כניסה למחרת, 5% מהתיק לפוזיציה, עד 20 פוזיציות. סטופ מתחת לשפל 20 הימים, שעולה כל יום ולא יורד. בלי יעד ובלי מועד.</p>
+      <p class="sm" style="margin:0;color:var(--bad-ink,#b00)" id="book-bt"></p>
+      <div class="bulk" style="margin-top:10px">
+        <span id="book-mkt" class="pill">…</span>
+        <span class="grow"></span>
+        <button class="btn" onclick="askTrail()">העלאת סטופים</button>
+        <button class="btn primary" onclick="askPlan('book')">קנה את כל האותות</button>
+      </div>
+    </div>
+    <h3 class="subh">אותות להיום</h3>
+    <div class="card"><table>
+      <thead><tr><th>סימול</th><th>#</th><th>סגירה</th><th>סטופ (שפל 20 יום)</th><th>מרחק לסטופ</th><th>מומנטום 6 ח'</th></tr></thead>
+      <tbody id="book"><tr><td colspan="6" class="empty">טוען…</td></tr></tbody>
+    </table></div>
+  </details>
+
   <details class="win" id="w-dev">
     <summary><h2>מכשירים מאושרים</h2><span class="pill" id="c-dev">…</span>
       <span class="sm">מכשירים ברשת הביתית שנכנסו פעם אחת עם הטוקן, ומעכשיו נכנסים בלעדיו</span></summary>
@@ -899,13 +921,20 @@ function askRenew(t){
 }
 
 $("dlgsend").addEventListener("click", async () => {
-  const word = MODE === "renew" ? "RENEW" : MODE === "swingclose" ? "SELL"
+  const word = MODE === "renew" ? "RENEW" : MODE === "swingclose" ? "SELL" : MODE === "trail" ? "RAISE"
     : (MODE === "cancel" || MODE === "device") ? "" : "BUY";
   const label = $("dlgsend").textContent;
   if (word && $("dlgword").value.trim() !== word){ $("dlgword").focus(); return; }
   $("dlgsend").disabled = true;
   try {
-    if (MODE === "plan") {
+    if (MODE === "trail") {
+      const r = await jpost("/api/book/trail", {confirm: "RAISE", tickers: PENDING.tickers});
+      $("dlg").close();
+      const good = r.rows.filter(x => x.ok).length;
+      $("err").innerHTML = `<div class="err res" style="${good === r.rows.length ? "background:var(--good-bg);color:var(--good-ink)" : ""}">` +
+        `עודכנו ${good} מתוך ${r.rows.length}.<br>` + r.rows.map(x => `${x.ok ? "✓" : "✗"} <b>${esc(x.ticker)}</b> ${f2(x.old)} → ${f2(x.new)} ${esc(x.error || "")}`).join("<br>") + `</div>`;
+      refresh();
+    } else if (MODE === "plan") {
       const r = await jpost("/api/plan/" + PENDING.kind + "/buy", {confirm: "BUY", tickers: PENDING.tickers});
       $("dlg").close();
       const good = r.rows.filter(x => x.ok).length;
@@ -1085,7 +1114,36 @@ function askSwing(t){
 async function switchAcct(id){
   try { await jpost("/api/account", {id}); location.reload(); } catch (e) { showErr(e.message); }
 }
-const PLAN_TITLE = {swing: "סווינג: קניית כל האותות", graham: "גראהם: קנייה חודשית"};
+const PLAN_TITLE = {swing: "סווינג: קניית כל האותות", graham: "גראהם: קנייה חודשית", book: "תוכנית הספר (ניסוי): קניית האותות"};
+async function loadBook(){
+  let d;
+  try { d = await jget("/api/book"); } catch (e) { $("book").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`; return; }
+  const B = d.backtest || {};
+  const p1 = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+  $("book-bt").textContent = `הבדיקה לאחור נכשלה: 2016-20 ${p1(B.is_cagr)} בשנה מול SPY ${p1(B.spy_is_cagr)}, אבל 2021-25 רק ${p1(B.oos_cagr)} מול SPY ${p1(B.spy_oos_cagr)}, ירידה מקסימלית ${p1(B.oos_maxdd)}. בלי הטיית שורדים (הרכב S&P 500 היסטורי): ${p1(B.pit_is_cagr)} / ${p1(B.pit_oos_cagr)}. ניסוי בחשבון נייר בלבד.`;
+  $("book-asof").textContent = d.running ? "סורק…" : (d.as_of ? "נכון לסגירה של " + d.as_of : "");
+  $("book-mkt").textContent = d.market_ok == null ? "שוק: —" : d.market_ok ? "SPY מעל ממוצע 200" : "SPY מתחת לממוצע 200 - אין כניסות";
+  const R = d.rows || [];
+  $("c-book").textContent = R.length;
+  $("book").innerHTML = d.error ? `<tr><td colspan="6" class="empty">${esc(d.error)}</td></tr>`
+    : R.length ? R.map(r => `<tr><td><b>${esc(r.ticker)}</b></td><td class="num">${r.rank}</td><td class="num">${f2(r.close)}</td>
+      <td class="num">${f2(r.stop)}</td><td class="num">${r.stop_pct}%</td><td class="num">${r.mom == null ? "—" : (r.mom * 100).toFixed(0) + "%"}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">אין אותות היום</td></tr>`;
+}
+async function askTrail(){
+  let d;
+  try { d = await jget("/api/book/trail"); } catch (e) { showErr(e.message); return; }
+  const R = d.rows || [];
+  if (!R.length) { showErr(d.reason || "אין סטופ להעלות"); return; }
+  MODE = "trail";
+  PENDING = {tickers: R.map(r => r.ticker)};
+  openDialog(`
+    <table class="mini"><thead><tr><th>סימול</th><th>סטופ נוכחי</th><th>סטופ חדש</th></tr></thead><tbody>
+    ${R.map(r => `<tr><td><b>${esc(r.ticker)}</b></td><td class="num">${f2(r.old)}</td><td class="num">${f2(r.new)}</td></tr>`).join("")}
+    </tbody></table>
+    <p class="sm" style="margin:8px 0 0">הסטופים עולים לשפל 20 הימים האחרונים (פחות 0.5%). רק כלפי מעלה.</p>`,
+    "RAISE", `העלה ${R.length} סטופים`, "תוכנית הספר: העלאת סטופים");
+}
 async function askPlan(kind){
   let d;
   try { d = await jget("/api/plan/" + kind); } catch (e) { showErr(e.message); return; }
@@ -1094,17 +1152,20 @@ async function askPlan(kind){
   MODE = "plan";
   PENDING = {kind, tickers: P.map(p => p.ticker)};
   const total = P.reduce((a, p) => a + p.value, 0);
-  const extra = kind === "swing" ? "<th>סטופ</th><th>סיכון</th><th>איכות</th>" : kind === "graham" ? "<th>יעד</th><th>זולה</th>" : "";
+  const extra = kind === "swing" ? "<th>סטופ</th><th>סיכון</th><th>איכות</th>" : kind === "graham" ? "<th>יעד</th><th>זולה</th>"
+    : kind === "book" ? "<th>סטופ</th><th>סיכון</th>" : "";
   openDialog(`
     <table class="mini"><thead><tr><th>סימול</th><th>מניות</th><th>מחיר</th>${extra}<th>שווי</th><th>% מהתיק</th></tr></thead><tbody>
     ${P.map(p => `<tr><td><b>${esc(p.ticker)}</b></td><td class="num">${p.qty}</td><td class="num">${f2(p.price)}</td>
       ${kind === "swing" ? `<td class="num">${f2(p.stop)}</td><td class="num">${p.risk.toFixed(0)}$</td><td class="num">${p.quality ?? "—"}/3</td>` : ""}
       ${kind === "graham" ? `<td class="num">${f2(p.target)}</td><td class="num">${p.value_rank ? "#" + p.value_rank : "—"}</td>` : ""}
+      ${kind === "book" ? `<td class="num">${f2(p.stop)}</td><td class="num">${p.risk.toFixed(0)}$</td>` : ""}
       <td class="num">${p.value.toFixed(0)}$</td><td class="num">${p.pct ?? "—"}%</td></tr>`).join("")}
     </tbody></table>
     <div class="row"><span>${P.length} פקודות, סך הכול</span><b>${total.toFixed(0)}$ מתוך מזומן ${d.cash != null ? d.cash.toFixed(0) + "$" : "—"}</b></div>
     <p class="sm" style="margin:8px 0 0">${kind === "swing" ? `קנייה בשוק עם סטופ צמוד (GTC). יציאה ביום ה-${((SW || {}).rules || {}).hold_days || 20} - תזכורת בטלגרם ו'מכור עכשיו'.`
       : kind === "graham" ? "limit קרוב למחיר עם יעד +50% (GTC). יציאה שנה אחרי הקנייה אם היעד לא הושג."
+      : kind === "book" ? "ניסוי - הבדיקה לאחור נכשלה. קנייה בשוק עם סטופ צמוד (GTC) בשפל 20 יום. כל יום: 'העלאת סטופים'."
       : "קנייה בשוק, להחזקה."}</p>`,
     "BUY", `שלח ${P.length} פקודות`, PLAN_TITLE[kind]);
 }
@@ -1145,8 +1206,8 @@ async function removeDevice(id, isMe){
   openDialog(`<p style="margin:0">${esc(msg)}</p>`, "", "הסר מכשיר", "הסרת מכשיר");
 }
 function refresh(){ loadStatus(); loadPositions(); loadOrders(); drawChart(); }
-refresh(); loadWatch(); loadDevices(); loadSwing();
-setInterval(() => { if (MARKET_OPEN || WATCH_TICK % 5 === 0) loadSwing(); }, 120000);
+refresh(); loadWatch(); loadDevices(); loadSwing(); loadBook();
+setInterval(() => { if (MARKET_OPEN || WATCH_TICK % 5 === 0) { loadSwing(); loadBook(); } }, 120000);
 setInterval(() => refresh(), 30000);
 // מחיר: כל 2 דקות כשהשוק פתוח. הרשימה והאיתות מתחלפים פעם ביום (בבוקר, כשהשוק
 // סגור), ולכן גם כשהשוק סגור בודקים כל 10 דקות.

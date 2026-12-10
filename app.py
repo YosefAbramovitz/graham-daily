@@ -91,6 +91,7 @@ import requests
 from flask import (Flask, has_request_context, jsonify, make_response, redirect, request,
                    send_from_directory)
 
+import book
 import plans
 import replay_sim
 import spy_sim
@@ -436,6 +437,7 @@ def load_env() -> None:
 ACCOUNTS = [  # (מזהה, שם, קידומת במשתני הסביבה)
     ("swing", "סווינג", "ALPACA_SWING"),
     ("graham", "גראהם", "ALPACA_GRAHAM"),
+    ("book", "ספר (ניסוי)", "ALPACA_BOOK"),   # תוכנית "הקוד הטכני" - book.py, דצמבר 2026
     ("main", "ראשי", "ALPACA_API"),
 ]
 ACCT_COOKIE = "gd_acct"
@@ -894,6 +896,17 @@ def api_positions():
         ent = opened.get(sym) or filled.get(sym)
         due = deadline_for(ent) if ent else None
         action, why = "החזקה", []
+        if current_acct() == "book":
+            out.append({
+                "ticker": sym, "name": names.get(sym, ""), "qty": p.get("qty"),
+                "entry": float(p.get("avg_entry_price") or 0),
+                "last": float(p.get("current_price") or 0),
+                "gain": round(gain, 4), "pl": float(p.get("unrealized_pl") or 0),
+                "entry_date": ent.isoformat() if ent else None, "deadline": None,
+                "action": "ספר", "why": "תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום). לעדכן ב'העלאת סטופים'", "book": True,
+                **{f"exit_{k}": v for k, v in exit_state(orders, sym, today).items()},
+            })
+            continue
         if sym in smap:
             action, w, due = swing_advice(smap[sym], today)
             out.append({
@@ -1159,6 +1172,8 @@ def api_renew():
     use_stop = bool(body.get("use_stop"))
     if sym in swing_map(force=True):
         return jsonify({"error": "זו פוזיציית סווינג: היציאה שלה לפי זמן, לא ביעד +50%"}), 400
+    if current_acct() == "book":
+        return jsonify({"error": "חשבון הספר: היציאה בסטופ נגרר, לא ביעד +50%"}), 400
 
     ok, pos = api("GET", f"{base()}/v2/positions/{sym}")
     if not ok:
@@ -1268,7 +1283,10 @@ def live_row(p: dict, quote: Optional[dict], ent: Optional[date], from_csv: bool
 
     action, why = "החזקה", []
     sw = swing_map().get(sym)
-    if sw:
+    if current_acct() == "book":
+        action, due, target = "ספר", None, None
+        why.append("תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום). לעדכן ב'העלאת סטופים'")
+    elif sw:
         ent = sw
         action, w, due = swing_advice(sw, today)
         target = None
@@ -1296,7 +1314,7 @@ def live_row(p: dict, quote: Optional[dict], ent: Optional[date], from_csv: bool
         "day_pl": round(qty * (last - prev), 2) if prev else None,
         "target": target, "exit_limit": limit, "stop": stop,
         # כמה מהדרך מהכניסה ליעד עברנו, 0 עד 1 (שלילי כשמתחת לכניסה)
-        "progress": round(gain / PROFIT_TARGET, 4) if entry and not sw else None,
+        "progress": round(gain / PROFIT_TARGET, 4) if entry and not sw and target else None,
         "swing": bool(sw),
         "entry_date": ent.isoformat() if ent else None,
         "held_days": (today - ent).days if ent else None,
@@ -1626,7 +1644,7 @@ def api_live():
 # ---------------------------------------------------------------------------
 
 SWING_CACHE = HERE / "swing_cache.json"
-SWING_SCAN_VERSION = 4      # 4: סטופ 4 ATR (stop_dist). להעלות כשמבנה הסריקה משתנה, כדי שסריקה ישנה תחושב מחדש
+SWING_SCAN_VERSION = 5      # 5: גם סריקת תוכנית הספר (book). 4: סטופ 4 ATR (stop_dist). להעלות כשמבנה הסריקה משתנה, כדי שסריקה ישנה תחושב מחדש
 _swing = {"data": None, "running": False, "error": None, "universe": None, "uday": None}
 _swing_lock = threading.Lock()
 _swing_orders = {"at": 0.0, "map": {}}
@@ -1746,6 +1764,10 @@ def _swing_run(day: date) -> None:
         bars = _swing_bars(syms, day - timedelta(days=swing.HISTORY_DAYS), day)
         C, H, L, V = _swing_frames(bars, day)
         res = swing.scan(C, H, L, V, sectors=_swing_sectors())
+        try:
+            res["book"] = book.scan(C, H, L, V)
+        except Exception as exc:  # noqa: BLE001 - תקלה בתוכנית הספר לא מפילה את הסווינג
+            res["book"] = {"error": f"סריקת תוכנית הספר נכשלה: {exc}", "rows": [], "low20": {}}
         res.update(computed_at=now_iso(), universe=len(syms) - 1, priced=int(C.shape[1]),
                    day=day.isoformat(), version=SWING_SCAN_VERSION)
         if res.get("as_of") != day.isoformat():
@@ -1989,11 +2011,73 @@ def graham_plan() -> dict:
             "reason": None if plan else "התיק מלא (15) או שאין מזומן"}
 
 
-PLAN_KINDS = ("swing", "graham")
+def _book_scan() -> Optional[dict]:
+    """סריקת תוכנית הספר מהסריקה היומית (None אם אין סריקה מיום המסחר האחרון)."""
+    swing_state()
+    scan = _swing["data"] or {}
+    if _swing["running"] or scan.get("day") != last_closed_day().isoformat():
+        return None
+    return scan.get("book")
+
+
+def book_plan() -> dict:
+    """תוכנית הספר (ניסוי): 5% לכל אות, עד 20 פוזיציות, סטופ בשפל 20 יום."""
+    if _swing["running"]:
+        return {"plan": [], "reason": "הסריקה של היום עוד רצה - נסה שוב בעוד דקה"}
+    sc = _book_scan()
+    if sc is None:
+        return {"plan": [], "reason": "אין סריקה מיום המסחר האחרון"}
+    if sc.get("error"):
+        return {"plan": [], "reason": sc["error"]}
+    if sc.get("market_ok") is False:
+        return {"plan": [], "reason": "SPY מתחת לממוצע 200: לפי הכלל אין כניסות חדשות"}
+    rows = sc.get("rows") or []
+    if not rows:
+        return {"plan": [], "reason": "אין אותות היום"}
+    b = _book()
+    if not b:
+        return {"plan": [], "reason": "לא הצלחתי לקרוא את החשבון"}
+    pending = {o.get("symbol") for o in b["orders"] if o.get("side") == "buy"}
+    prices = {k: v["p"] for k, v in latest_prices([r["ticker"] for r in rows]).items()}
+    plan = book.plan(rows, b["equity"], b["cash"], prices, b["busy"], len(b["held"] | pending))
+    return {"plan": plan, "equity": b["equity"], "cash": b["cash"], "held": len(b["held"]),
+            "reason": None if plan else "אין מקום פנוי (20) או מזומן"}
+
+
+def book_stops(orders: list) -> dict:
+    """סימול -> הסטופ הפתוח שלו (מכירה מסוג stop). בחשבון הספר כל הסטופים שייכים לתוכנית."""
+    out = {}
+    for o in orders or []:
+        legs = [o] + list(o.get("legs") or [])
+        for x in legs:
+            if x.get("side") == "sell" and x.get("type") == "stop" and x.get("stop_price") \
+                    and x.get("status") in ("new", "accepted", "held", "pending_new"):
+                out[x.get("symbol")] = {"id": x.get("id"), "stop": _f(x.get("stop_price"))}
+    return out
+
+
+def book_trail_plan() -> dict:
+    sc = _book_scan()
+    if sc is None or sc.get("error"):
+        return {"rows": [], "reason": "אין סריקה מיום המסחר האחרון"}
+    ok, raw = api("GET", f"{base()}/v2/orders", params={"status": "open", "limit": 500, "nested": "true"})
+    if not ok:
+        return {"rows": [], "reason": "לא הצלחתי לקרוא את הפקודות"}
+    rows = book.trail(book_stops(raw), sc.get("low20") or {})
+    return {"rows": rows, "reason": None if rows else "אין סטופ שצריך להעלות היום"}
+
+
+PLAN_KINDS = ("swing", "graham", "book")
+TG_PLAN_KINDS = ("swing", "graham")   # תוכנית הספר (ניסוי) רק מהמסך, לא בהצעה היומית בטלגרם
 
 
 def _wrong_acct(kind: str):
     """כל תוכנית שייכת לחשבון שלה, אם הוא מוגדר - שלא ייקנה סווינג בחשבון גראהם."""
+    if kind == "book" and current_acct() != "book":
+        # ניסוי: רק בחשבון נייר משלו, לעולם לא בחשבון של תוכנית אחרת
+        if "book" not in accounts_available():
+            return "לתוכנית הספר אין עדיין חשבון: הוסף ALPACA_BOOK_KEY_ID ו-ALPACA_BOOK_SECRET_KEY ל-.env (חשבון paper חדש)."
+        return "זו תוכנית של חשבון ספר (ניסוי). עבור אליו בבורר החשבונות למעלה."
     if kind in accounts_available() and current_acct() != kind:
         label = dict((a, l) for a, l, _ in ACCOUNTS)[kind]
         return f"זו תוכנית של חשבון {label}. עבור אליו בבורר החשבונות למעלה."
@@ -2006,6 +2090,8 @@ def plan_for(kind: str) -> Optional[dict]:
         return swing_plan()
     if kind == "graham":
         return graham_plan()
+    if kind == "book":
+        return book_plan()
     return None
 
 
@@ -2020,6 +2106,9 @@ def execute_plan(kind: str, want) -> list:
             order = plans.swing_order(p, cid)
         elif kind == "graham":
             order = entry_order_body(p["ticker"], p["qty"], p["price"], p["target"])
+        elif kind == "book":
+            cid = f"{book.ORDER_PREFIX}{p['ticker']}-{datetime.now():%Y%m%d%H%M%S}-{secrets.token_hex(2)}"
+            order = book.order(p, cid)
         else:
             continue
         ok, data = api("POST", f"{base()}/v2/orders", data=json.dumps(order))
@@ -2053,6 +2142,49 @@ def api_plan_buy(kind: str):
     if kind not in PLAN_KINDS:
         return jsonify({"error": "סוג לא מוכר"}), 404
     return jsonify({"rows": execute_plan(kind, body.get("tickers")), "acct": current_acct()})
+
+
+@app.get("/api/book/trail")
+def api_book_trail():
+    """הסטופים של תוכנית הספר שצריך להעלות לשפל 20 היום החדש (תצוגה בלבד)."""
+    bad = _wrong_acct("book")
+    if bad:
+        return jsonify({"rows": [], "reason": bad})
+    return jsonify(book_trail_plan())
+
+
+@app.post("/api/book/trail")
+def api_book_trail_apply():
+    """מעלה את הסטופים שהמשתמש ראה ואישר (מחושבים מחדש; רק כלפי מעלה)."""
+    body = request.get_json(silent=True) or {}
+    if body.get("confirm") != "RAISE":
+        return jsonify({"error": "חסר אישור"}), 400
+    bad = _wrong_acct("book")
+    if bad:
+        return jsonify({"error": bad}), 400
+    want = {str(t).upper() for t in body.get("tickers") or []}
+    out = []
+    for r in book_trail_plan().get("rows", []):
+        if r["ticker"] not in want:
+            continue
+        ok, data = api("PATCH", f"{base()}/v2/orders/{r['id']}",
+                       data=json.dumps({"stop_price": f"{r['new']:.2f}"}))
+        out.append({"ticker": r["ticker"], "old": r["old"], "new": r["new"], "ok": ok,
+                    "error": None if ok else data.get("error")})
+        time.sleep(0.2)
+    return jsonify({"rows": out})
+
+
+@app.get("/api/book")
+def api_book():
+    """סריקת תוכנית הספר להצגה (האותות של היום ותוצאות הבדיקה לאחור)."""
+    swing_state()
+    sc = (_swing["data"] or {}).get("book") or {}
+    return jsonify({"as_of": sc.get("as_of"), "market_ok": sc.get("market_ok"),
+                    "rows": sc.get("rows") or [], "error": sc.get("error"),
+                    "running": _swing["running"], "backtest": book.BACKTEST,
+                    "rules": {"position_pct": book.POSITION_PCT, "max_positions": book.MAX_POSITIONS,
+                              "low_n": book.LOW_N}})
 
 
 # ---------------------------------------------------------------------------
@@ -2136,7 +2268,7 @@ def remind_tick() -> None:
                          + " (כפתור מכירה בהודעה נפרדת)")
     if "swing" in accounts_available() and due:
         tg_offer_sell(due)
-    sent, parts = tg_offer(list(PLAN_KINDS), quiet=True)   # הודעה אחת עם כל התוכניות לאישור
+    sent, parts = tg_offer(list(TG_PLAN_KINDS), quiet=True)   # הודעה אחת עם כל התוכניות לאישור
     if sent:
         lines.append("קניות לאישור: בהודעה נפרדת עם כפתור אישור.")
     else:
@@ -2658,7 +2790,7 @@ def tg_handle_message(msg: dict) -> None:
         if not tg_call("sendMessage", chat_id=chat, text=text, parse_mode="HTML"):
             tg_call("sendMessage", chat_id=chat, text=_plain(text))
         return
-    kinds = {"/plan": list(PLAN_KINDS), "/swing": ["swing"], "/graham": ["graham"]}.get(cmd)
+    kinds = {"/plan": list(TG_PLAN_KINDS), "/swing": ["swing"], "/graham": ["graham"]}.get(cmd)
     if kinds is None:
         if cmd.startswith("/"):
             tg_call("sendMessage", chat_id=chat, text=TG_HELP)

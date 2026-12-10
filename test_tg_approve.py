@@ -64,7 +64,7 @@ def _run(f):
 
 def test_combined_offer_toggle_approve_once():
     def body(calls, executed):
-        app.tg_offer(list(app.PLAN_KINDS), quiet=True)
+        app.tg_offer(list(app.TG_PLAN_KINDS), quiet=True)
         tok = next(iter(app._tg["pending"]))
         st = app._tg["pending"][tok]
         assert list(st["parts"]) == ["swing", "graham"]      # spy ריק - לא מוצג בהודעה האוטומטית
@@ -182,11 +182,11 @@ def test_day_summary():
 def test_offer_returns_reasons_when_nothing_to_buy():
     def body(calls, executed):
         app.plan_for = lambda kind: {"plan": [], "reason": "אין מזומן"}
-        sent, parts = app.tg_offer(list(app.PLAN_KINDS), quiet=True)
+        sent, parts = app.tg_offer(list(app.TG_PLAN_KINDS), quiet=True)
         assert sent is False and not calls
         assert all(r["reason"] == "אין מזומן" for r in parts.values())
         app.plan_for = _plan
-        sent, parts = app.tg_offer(list(app.PLAN_KINDS), quiet=True)
+        sent, parts = app.tg_offer(list(app.TG_PLAN_KINDS), quiet=True)
         assert sent is True and "swing" in parts
     _run(body)
 
