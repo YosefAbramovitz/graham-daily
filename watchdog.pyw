@@ -23,7 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TASK = "graham-daily watchdog"
-COOLDOWN = 240           # שניות: לא להפעיל שוב אם הפעלנו לפני פחות מזה (הנפקת תעודה איטית)
+COOLDOWN = 900           # שניות: לא להפעיל שוב אם הפעלנו לפני פחות מזה (יותר ממחזור של 5 דקות)
 
 
 def _launch():
@@ -52,9 +52,13 @@ def log(text: str) -> None:
 
 
 def alive(port: int) -> bool:
-    """כל תשובת HTTP (גם שגיאה) = השרת חי. רק חוסר תשובה נחשב נפילה."""
+    """כל תשובת HTTP (גם שגיאה) = השרת חי. רק חוסר תשובה נחשב נפילה.
+
+    בודקים את הדף הראשי ולא את /api/status: הוא פונה לאלפקה, וכשאלפקה לא הייתה זמינה
+    (12 בדצמבר 2026) הוא ענה אחרי 42 שניות. הבדיקה חשבה שהמסך נפל, הפעילה אותו מחדש
+    כל 5 דקות, ובכל פעם נשלחה לטלגרם הודעת עלייה."""
     try:
-        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=30)
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=30)
         return True
     except urllib.error.HTTPError:
         return True
