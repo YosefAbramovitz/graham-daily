@@ -1431,7 +1431,10 @@ def api_compare():
         rows.extend(fund_sim_rows(min(sinces) if sinces else None))
     except Exception as e:  # ההדמיה לא מפילה את מסך ההשוואה
         rows.append({"id": "spy_sim", "label": "קרנות סל (הדמיה)", "error": str(e)})
-    out = {"rows": rows, "at": now_iso()}
+    for r in rows:
+        if not r.get("error"):
+            r.update(spy_sim.after_tax(r.get("start"), r.get("equity")))
+    out = {"rows": rows, "at": now_iso(), "tax_rate": spy_sim.TAX_RATE}
     _compare.update(at=time.time(), data=out)
     return jsonify(out)
 
