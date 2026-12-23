@@ -174,11 +174,12 @@ function rail(r){
       <div class="mk now" style="right:${now}%" title="עכשיו"></div></div>
     <div class="rl"><span>${stopG != null ? `סטופ <b>${n(usd(r.stop))}</b>` : n(pct(lo, 0))}</span>
       <span>${r.progress != null && r.gain > 0 ? `${n(Math.round(r.progress*100) + "%")} מהדרך ליעד` : r.gain < 0 ? "מתחת לכניסה" : ""}</span>
-      <span>${r.swing ? "סווינג: יציאה לפי זמן" : `יעד <b>${n(usd(r.target))}</b> ${n("+50%")}`}</span></div>`;
+      <span>${r.momentum ? "מומנטום: איזון חודשי" : r.swing ? "סווינג: יציאה לפי זמן" : `יעד <b>${n(usd(r.target))}</b> ${n("+50%")}`}</span></div>`;
 }
 
 function exitPill(r){
   const d = r.exit_days_left;
+  if (r.momentum) return `<span class="pill">יציאה באיזון החודשי</span>`;
   if (r.exit_state === "none") return `<span class="pill no">אין פקודת יציאה</span>`;
   if (r.exit_state === "expiring") return `<span class="pill warn">פקודת היציאה פוקעת בעוד ${d} ימים</span>`;
   if (r.exit_state === "ok") return `<span class="pill ok">פקודת יציאה פעילה${d != null ? ` · ${d} ימים` : ""}</span>`;

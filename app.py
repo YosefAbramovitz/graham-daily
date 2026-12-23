@@ -92,6 +92,7 @@ from flask import (Flask, has_request_context, jsonify, make_response, redirect,
                    send_from_directory)
 
 import book
+import momentum
 import plans
 import replay_sim
 import spy_sim
@@ -437,6 +438,7 @@ def load_env() -> None:
 ACCOUNTS = [  # (מזהה, שם, קידומת במשתני הסביבה)
     ("swing", "סווינג", "ALPACA_SWING"),
     ("graham", "גראהם", "ALPACA_GRAHAM"),
+    ("momentum", "מומנטום", "ALPACA_MOMENTUM"),       # momentum.py
     ("book", "ספר (ניסוי)", "ALPACA_BOOK"),   # תוכנית "הקוד הטכני" - book.py, דצמבר 2026
     ("main", "ראשי", "ALPACA_API"),
 ]
@@ -896,6 +898,17 @@ def api_positions():
         ent = opened.get(sym) or filled.get(sym)
         due = deadline_for(ent) if ent else None
         action, why = "החזקה", []
+        if current_acct() == "momentum":
+            out.append({
+                "ticker": sym, "name": names.get(sym, ""), "qty": p.get("qty"),
+                "entry": float(p.get("avg_entry_price") or 0),
+                "last": float(p.get("current_price") or 0),
+                "gain": round(gain, 4), "pl": float(p.get("unrealized_pl") or 0),
+                "entry_date": ent.isoformat() if ent else None, "deadline": None,
+                "action": "החזקה", "why": MOMENTUM_WHY, "momentum": True,
+                **{f"exit_{k}": v for k, v in exit_state(orders, sym, today).items()},
+            })
+            continue
         if current_acct() == "book":
             out.append({
                 "ticker": sym, "name": names.get(sym, ""), "qty": p.get("qty"),
@@ -1174,6 +1187,8 @@ def api_renew():
         return jsonify({"error": "זו פוזיציית סווינג: היציאה שלה לפי זמן, לא ביעד +50%"}), 400
     if current_acct() == "book":
         return jsonify({"error": "חשבון הספר: היציאה בסטופ נגרר, לא ביעד +50%"}), 400
+    if current_acct() == "momentum":
+        return jsonify({"error": "חשבון המומנטום: היציאה באיזון החודשי, לא ביעד +50%"}), 400
 
     ok, pos = api("GET", f"{base()}/v2/positions/{sym}")
     if not ok:
@@ -1283,7 +1298,10 @@ def live_row(p: dict, quote: Optional[dict], ent: Optional[date], from_csv: bool
 
     action, why = "החזקה", []
     sw = swing_map().get(sym)
-    if current_acct() == "book":
+    if current_acct() == "momentum":
+        sw, due, target = None, None, None
+        why.append(MOMENTUM_WHY)
+    elif current_acct() == "book":
         action, due, target = "ספר", None, None
         why.append("תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום). לעדכן ב'העלאת סטופים'")
     elif sw:
@@ -1315,7 +1333,7 @@ def live_row(p: dict, quote: Optional[dict], ent: Optional[date], from_csv: bool
         "target": target, "exit_limit": limit, "stop": stop,
         # כמה מהדרך מהכניסה ליעד עברנו, 0 עד 1 (שלילי כשמתחת לכניסה)
         "progress": round(gain / PROFIT_TARGET, 4) if entry and not sw and target else None,
-        "swing": bool(sw),
+        "swing": bool(sw), "momentum": current_acct() == "momentum",
         "entry_date": ent.isoformat() if ent else None,
         "held_days": (today - ent).days if ent else None,
         "deadline": due.isoformat() if due else None,
@@ -2067,12 +2085,156 @@ def book_trail_plan() -> dict:
     return {"rows": rows, "reason": None if rows else "אין סטופ שצריך להעלות היום"}
 
 
-PLAN_KINDS = ("swing", "graham", "book")
+# ---------------------------------------------------------------------------
+# מומנטום (momentum.py): 20 המובילות ב-S&P 500 לפי תשואת 3 חודשים, איזון חודשי.
+# ---------------------------------------------------------------------------
+
+MOMENTUM_CACHE = HERE / "momentum_cache.json"
+MOMENTUM_WHY = "מומנטום: בלי יעד ובלי סטופ - יוצאת באיזון החודשי אם ירדה מ-20 המובילות"
+_momentum = {"data": None}
+_momentum_lock = threading.Lock()
+
+
+def ny_day() -> date:
+    return ny_today()
+
+
+def _momentum_universe() -> list:
+    from graham_screener import get_sp500_tickers
+    return sorted(set(get_sp500_tickers()))
+
+
+def momentum_ranking() -> dict:
+    """הדירוג של החודש. מחושב פעם אחת בחודש ונשמר; {"error"} אם הנתונים חסרים."""
+    ref, asof = momentum.signal_days(ny_day())
+    with _momentum_lock:
+        if _momentum["data"] is None:
+            try:
+                _momentum["data"] = json.loads(MOMENTUM_CACHE.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _momentum["data"] = {}
+        d = _momentum["data"]
+        if d.get("asof") == asof.isoformat() and d.get("ref") == ref.isoformat():
+            return d
+        syms = _momentum_universe()
+        if len(syms) < 450:             # רשימת הגיבוי המצומצמת - לא מדרגים ממנה
+            return {"error": f"רשימת ה-S&P 500 לא נטענה ({len(syms)} מניות)"}
+        bars = _swing_bars(syms, ref - timedelta(days=7), asof) or {}
+        if len(bars) < momentum.MIN_COVERAGE * len(syms):
+            return {"error": f"נרות רק ל-{len(bars)} מתוך {len(syms)} מניות - לא מדרגים"}
+        rows = momentum.rank(bars, ref, asof)
+        if len(rows) < momentum.TOP_N:
+            return {"error": "חסרים נרות ליום האות"}
+        d = {"ref": ref.isoformat(), "asof": asof.isoformat(), "rows": rows,
+             "universe": len(syms), "priced": len(bars)}
+        _momentum["data"] = d
+        try:
+            MOMENTUM_CACHE.write_text(json.dumps(d), encoding="utf-8")
+        except OSError:
+            pass
+        return d
+
+
+def momentum_plan() -> dict:
+    """רשימת האיזון של החשבון הנוכחי (מכירות ואז קניות)."""
+    month = ny_day().isoformat()[:7]
+    if _remind_state().get("momentum_done") == month:
+        return {"plan": [], "reason": "האיזון של החודש כבר בוצע; הבא ביום המסחר הראשון של החודש הבא"}
+    rk = momentum_ranking()
+    if rk.get("error"):
+        return {"plan": [], "reason": rk["error"]}
+    ok_a, acct = api("GET", f"{base()}/v2/account")
+    ok_p, pos = api("GET", f"{base()}/v2/positions")
+    ok_o, raw = api("GET", f"{base()}/v2/orders", params={"status": "open", "limit": 500})
+    if not (ok_a and ok_p and ok_o):
+        return {"plan": [], "reason": "לא הצלחתי לקרוא את החשבון"}
+    positions = {p["symbol"]: {"qty": _f(p.get("qty")) or 0.0, "price": _f(p.get("current_price"))}
+                 for p in pos}
+    syms = sorted({r["ticker"] for r in rk["rows"]} | set(positions))
+    prices = {k: v["p"] for k, v in latest_prices(syms).items()}
+    missing = [r["ticker"] for r in rk["rows"] if r["ticker"] not in prices]
+    if missing:
+        return {"plan": [], "reason": "אין מחיר עדכני ל-" + ", ".join(missing)}
+    equity = _f(acct.get("equity")) or 0.0
+    cash = _f(acct.get("cash")) or 0.0
+    plan = momentum.plan(rk["rows"], positions, equity, cash, prices,
+                         {o.get("symbol") for o in raw})
+    return {"plan": plan, "equity": equity, "cash": cash, "asof": rk["asof"], "ref": rk["ref"],
+            "reason": None if plan else "התיק כבר מאוזן"}
+
+
+MOMENTUM_SELL_WAIT = 60     # שניות להמתין לביצוע המכירות לפני הקניות
+
+
+def execute_momentum(want) -> list:
+    """מכירות, המתנה לביצוע, ואז קניות מהמזומן בפועל. רק מה שאושר, מחושב מחדש."""
+    want = {str(t).upper() for t in want or []}
+    ok, clock = api("GET", f"{base()}/v2/clock")
+    if not ok or not clock.get("is_open"):
+        return [{"ticker": "-", "side": "", "qty": 0, "ok": False, "status": None,
+                 "error": "השוק סגור: איזון מאשרים כשהשוק פתוח. לא נשלח כלום"}]
+    res = momentum_plan()
+    plan = [p for p in res.get("plan", []) if p["ticker"] in want]
+    if not plan:
+        return []
+    month = ny_day().isoformat()[:7]
+    out, sell_ids = [], []
+
+    def send(p):
+        cid = f"{momentum.ORDER_PREFIX}{p['ticker']}-{datetime.now():%Y%m%d%H%M%S}-{secrets.token_hex(2)}"
+        ok, data = api("POST", f"{base()}/v2/orders", data=json.dumps(momentum.order_body(p, cid)))
+        if not ok and "fraction" in str(data.get("error", "")).lower():
+            body = momentum.whole_share_body(p, cid + "w")
+            if body:
+                ok, data = api("POST", f"{base()}/v2/orders", data=json.dumps(body))
+        out.append({"ticker": p["ticker"], "side": p["side"], "qty": p["qty"], "ok": ok,
+                    "status": data.get("status") if ok else None,
+                    "error": None if ok else data.get("error")})
+        time.sleep(0.2)
+        return data.get("id") if ok else None
+
+    for p in plan:
+        if p["side"] == "sell":
+            oid = send(p)
+            if oid:
+                sell_ids.append(oid)
+    buys = [p for p in plan if p["side"] == "buy"]
+    if buys:
+        waiting = set(sell_ids)
+        for _ in range(MOMENTUM_SELL_WAIT):
+            for oid in list(waiting):
+                ok, o = api("GET", f"{base()}/v2/orders/{oid}")
+                if ok and o.get("status") in ("filled", "canceled", "expired", "rejected"):
+                    waiting.discard(oid)
+            if not waiting:
+                break
+            time.sleep(1)
+        ok, acct = api("GET", f"{base()}/v2/account")
+        if waiting or not ok:
+            why = "המכירות עוד לא בוצעו" if waiting else "לא הצלחתי לקרוא את המזומן"
+            out += [{"ticker": p["ticker"], "side": "buy", "qty": p["qty"], "ok": False,
+                     "status": None, "error": why + " - לא נשלחה. נסה שוב בעוד כמה דקות"}
+                    for p in buys]
+        else:
+            for p in momentum.fit_cash(buys, _f(acct.get("cash")) or 0.0):
+                send(p)
+    if out and all(r["ok"] for r in out):
+        state = _remind_state()
+        state["momentum_done"] = month
+        _remind_save(state)
+    return out
+
+
+PLAN_KINDS = ("swing", "graham", "book", "momentum")
 TG_PLAN_KINDS = ("swing", "graham")   # תוכנית הספר (ניסוי) רק מהמסך, לא בהצעה היומית בטלגרם
 
 
 def _wrong_acct(kind: str):
     """כל תוכנית שייכת לחשבון שלה, אם הוא מוגדר - שלא ייקנה סווינג בחשבון גראהם."""
+    if kind == "momentum" and current_acct() != "momentum":
+        if "momentum" not in accounts_available():
+            return "לתוכנית המומנטום אין עדיין חשבון: הוסף ALPACA_MOMENTUM_KEY_ID ו-ALPACA_MOMENTUM_SECRET_KEY ל-.env (חשבון paper חדש)."
+        return "זו תוכנית של חשבון מומנטום. עבור אליו בבורר החשבונות למעלה."
     if kind == "book" and current_acct() != "book":
         # ניסוי: רק בחשבון נייר משלו, לעולם לא בחשבון של תוכנית אחרת
         if "book" not in accounts_available():
@@ -2092,11 +2254,18 @@ def plan_for(kind: str) -> Optional[dict]:
         return graham_plan()
     if kind == "book":
         return book_plan()
+    if kind == "momentum":
+        # רק בחשבון שלה: איזון בחשבון אחר היה מוכר את כל המניות שבו
+        if current_acct() != "momentum":
+            return {"plan": [], "reason": "חשבון המומנטום לא מוגדר ב-.env"}
+        return momentum_plan()
     return None
 
 
 def execute_plan(kind: str, want) -> list:
     """שולח את הפקודות של התוכנית - רק הסימולים שאושרו, מחושבים מחדש עכשיו."""
+    if kind == "momentum":
+        return execute_momentum(want) if current_acct() == "momentum" else []
     want = {str(t).upper() for t in want or []}
     plan = [p for p in (plan_for(kind) or {}).get("plan", []) if p["ticker"] in want]
     out = []
@@ -2173,6 +2342,17 @@ def api_book_trail_apply():
                     "error": None if ok else data.get("error")})
         time.sleep(0.2)
     return jsonify({"rows": out})
+
+
+@app.get("/api/momentum")
+def api_momentum():
+    """20 המובילות של החודש, להצגה."""
+    if not accounts_available():
+        return jsonify({"rows": [], "error": "חסרים מפתחות אלפקה"})
+    d = momentum_ranking()
+    return jsonify({"rows": d.get("rows") or [], "asof": d.get("asof"), "ref": d.get("ref"),
+                    "error": d.get("error"), "ready": "momentum" in accounts_available(),
+                    "done": _remind_state().get("momentum_done") == ny_day().isoformat()[:7]})
 
 
 @app.get("/api/book")
@@ -2275,8 +2455,33 @@ def remind_tick() -> None:
         why = [f"{PLAN_LABEL[k]} - {r.get('reason') or 'ריק'}" for k, r in parts.items()
                if not r.get("plan")]
         lines.append("אין קניות לאישור היום" + (": " + "; ".join(why) if why else "."))
+    try:
+        note = momentum_tick(date.fromisoformat(day))
+    except Exception as exc:  # noqa: BLE001 - מומנטום שנכשל לא מפיל את שאר התזכורות
+        note = f"מומנטום: הכנת רשימת האיזון נכשלה ({type(exc).__name__}). אפשר לנסות עם /momentum."
+    if note:
+        lines.append(note)
     if lines:
         telegram_send("מסך המסחר - היום:\n" + "\n".join(lines))
+
+
+def momentum_tick(day: date) -> Optional[str]:
+    """שולח את רשימת האיזון פעם בחודש (momentum.auto_offer). מחזיר שורה לתזכורת."""
+    if "momentum" not in accounts_available():
+        return None
+    with using("momentum"):
+        ok, pos = api("GET", f"{base()}/v2/positions")
+    if not ok:
+        return "מומנטום: לא הצלחתי לקרוא את החשבון."
+    if not momentum.auto_offer(day, _remind_state(), bool(pos)):
+        return None
+    sent, parts = tg_offer(["momentum"], quiet=True)
+    if not sent:
+        return "מומנטום: אין רשימת איזון - " + str((parts.get("momentum") or {}).get("reason") or "ריק")
+    state = _remind_state()
+    state["momentum_offered"] = day.isoformat()[:7]
+    _remind_save(state)
+    return "מומנטום: רשימת האיזון החודשי בהודעה נפרדת לאישור."
 
 
 def keep_awake() -> str:
@@ -2395,8 +2600,8 @@ def telegram_send(text: str, html: bool = False) -> bool:
 # נשלחת בלי לחיצה על אישור בצ'אט המוגדר. הקנייה מחושבת מחדש ברגע האישור.
 # ---------------------------------------------------------------------------
 
-PLAN_LABEL = {"swing": "סווינג", "graham": "גראהם"}
-KIND_CODE = {"swing": "s", "graham": "g"}
+PLAN_LABEL = {"swing": "סווינג", "graham": "גראהם", "momentum": "מומנטום"}
+KIND_CODE = {"swing": "s", "graham": "g", "momentum": "m"}
 CODE_KIND = {v: k for k, v in KIND_CODE.items()}
 TG_TTL = 6 * 3600          # אחרי זה ההודעה פגה ונדרשת /plan חדשה
 _tg = {"pending": {}, "offset": None}
@@ -2423,6 +2628,11 @@ def tg_call(method: str, **payload):
 
 
 def _plan_line(kind: str, p: dict, on: bool) -> str:
+    if kind == "momentum":
+        side = "מכירה" if p["side"] == "sell" else "קנייה"
+        note = ("יצאה מה-20" if p.get("close_all")
+                else f"#{p['rank']}, 3 ח' {_ltr(format(p['ret'] * 100, '+.0f') + '%')}")
+        return f"{'✅' if on else '⬜'} {side} {p['ticker']} ${p['value']:,.0f} ({note})"
     if kind == "swing":
         extra = f"סטופ {p['stop']}"
     elif kind == "graham":
@@ -2433,6 +2643,8 @@ def _plan_line(kind: str, p: dict, on: bool) -> str:
 
 
 def tg_plan_text(st: dict) -> str:
+    if "momentum" in st["parts"]:
+        return tg_momentum_text(st)
     lines = ["קניות לאישור (חשבונות paper)"]
     total = 0.0
     for kind, res in st["parts"].items():
@@ -2446,6 +2658,25 @@ def tg_plan_text(st: dict) -> str:
             total += p["value"] if on else 0.0
     lines.append(f"\nסה\"כ לאישור: ${total:,.0f} ({len(st['selected'])} פקודות)")
     lines.append("לחיצה על מניה מורידה או מחזירה אותה. המחירים יחושבו מחדש ברגע האישור.")
+    return "\n".join(lines)
+
+
+def tg_momentum_text(st: dict) -> str:
+    res = st["parts"]["momentum"]
+    rows = res.get("plan") or []
+    lines = ["מומנטום - איזון חודשי לאישור (חשבון paper)"]
+    if res.get("asof"):
+        lines.append(f"דירוג: תשואה מ-{res['ref']} עד {res['asof']}")
+    if not rows:
+        lines.append(f"אין מה לשלוח: {res.get('reason') or 'הרשימה ריקה'}")
+        return "\n".join(lines)
+    total = {"sell": 0.0, "buy": 0.0}
+    for p in rows:
+        on = ("momentum", p["ticker"]) in st["selected"]
+        lines.append(_plan_line("momentum", p, on))
+        total[p["side"]] += p["value"] if on else 0.0
+    lines.append(f"\nמכירות ${total['sell']:,.0f} · קניות ${total['buy']:,.0f} ({len(st['selected'])} פקודות)")
+    lines.append("לחיצה על מניה מורידה או מחזירה אותה. לאשר כשהשוק פתוח: קודם מוכר, אחר כך קונה.")
     return "\n".join(lines)
 
 
@@ -2533,7 +2764,8 @@ def tg_result_text(kind: str, out: list) -> str:
         return f"{PLAN_LABEL[kind]}: לא נשלחה אף פקודה (אולי המחיר, המזומן או התיק השתנו)."
     lines = [f"{PLAN_LABEL[kind]} - נשלח:"]
     for r in out:
-        lines.append(("✅ " if r["ok"] else "❌ ") + f"{r['ticker']} {r['qty']}"
+        side = {"sell": "מכירה ", "buy": "קנייה "}.get(r.get("side"), "")
+        lines.append(("✅ " if r["ok"] else "❌ ") + f"{side}{r['ticker']} {r['qty']}"
                      + (f" ({r['status']})" if r["ok"] else f" - {r['error']}"))
     return "\n".join(lines)
 
@@ -2645,7 +2877,7 @@ def day_summary(day: str) -> str:
     """סיכום אחרי הסגירה, בפורמט HTML של טלגרם: חלק לכל חשבון ואז טבלת השוואה."""
     from html import escape
     labels = {x: l for x, l, _ in ACCOUNTS}
-    eng = {"swing": "Swing", "graham": "Graham", "main": "Main"}
+    eng = {"swing": "Swing", "graham": "Graham", "momentum": "Moment", "main": "Main"}
     lines = [f"📊 <b>סיכום יום מסחר · {_ltr(_nice_day(day))}</b>"]
     table = []                       # (שם, תשואה מההתחלה, שינוי היום באחוזים)
     for acct in accounts_available():
@@ -2769,6 +3001,7 @@ _bars_job = {"running": False}
 
 
 TG_HELP = ("פקודות: /plan - כל התוכניות לאישור; /swing, /graham - תוכנית אחת; "
+           "/momentum - איזון חודשי; "
            "/summary - סיכום היום; /link - קישור כניסה חדש למסך.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
 
 
@@ -2790,7 +3023,8 @@ def tg_handle_message(msg: dict) -> None:
         if not tg_call("sendMessage", chat_id=chat, text=text, parse_mode="HTML"):
             tg_call("sendMessage", chat_id=chat, text=_plain(text))
         return
-    kinds = {"/plan": list(TG_PLAN_KINDS), "/swing": ["swing"], "/graham": ["graham"]}.get(cmd)
+    kinds = {"/plan": list(TG_PLAN_KINDS), "/swing": ["swing"], "/graham": ["graham"],
+             "/momentum": ["momentum"]}.get(cmd)
     if kinds is None:
         if cmd.startswith("/"):
             tg_call("sendMessage", chat_id=chat, text=TG_HELP)
