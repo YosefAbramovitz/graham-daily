@@ -94,6 +94,7 @@ from flask import (Flask, has_request_context, jsonify, make_response, redirect,
 import book
 import momentum
 import plans
+import ratings
 import replay_sim
 import spy_sim
 import swing
@@ -1972,6 +1973,11 @@ def swing_close(sym: str):
     sym = str(sym or "").strip().upper()
     if sym not in swing_map(force=True):
         return False, {"error": f"{sym} אינה פוזיציית סווינג"}
+    return close_position(sym)
+
+
+def close_position(sym: str):
+    """ביטול הפקודות הפתוחות של הסימול וסגירת הפוזיציה במחיר השוק."""
     ok, orders = api("GET", f"{base()}/v2/orders", params={"status": "open", "limit": 500})
     if not ok:
         return False, orders
@@ -2157,6 +2163,8 @@ def momentum_ranking() -> dict:
         if len(bars) < momentum.MIN_COVERAGE * len(syms):
             return {"error": f"נרות רק ל-{len(bars)} מתוך {len(syms)} מניות - לא מדרגים"}
         rows = momentum.rank(bars, ref, asof)
+        for r in rows:                  # הסימול כפי שאלפקה כותבת אותו (BRK.B)
+            r["ticker"] = _alp(r["ticker"])
         if len(rows) < momentum.TOP_N:
             return {"error": "חסרים נרות ליום האות"}
         d = {"ref": ref.isoformat(), "asof": asof.isoformat(), "rows": rows,
@@ -2518,6 +2526,247 @@ def momentum_tick(day: date) -> Optional[str]:
     return "מומנטום: רשימת האיזון החודשי בהודעה נפרדת לאישור."
 
 
+# ---------------------------------------------------------------------------
+# דירוגי אנליסטים (ratings.py): פעם ביום מסחר. מוחזקת שהורדה -> בקשת מכירה,
+# מועמדת ששודרגה -> בקשת קנייה. כל בקשה בהודעה משלה; כלום בלי לחיצה על אישור.
+# ---------------------------------------------------------------------------
+
+RATINGS_FILE = _LOCAL_DIR / "ratings.json"
+RATING_ACCTS = ("swing", "graham", "momentum")
+_ratings_lock = threading.Lock()
+
+
+def _alp(sym: str) -> str:
+    """אלפקה כותבת מניות סוג עם נקודה (BRK.B), הרשימות עם מקף."""
+    return sym.upper().replace("-", ".")
+
+
+def _ratings_state() -> dict:
+    try:
+        d = json.loads(RATINGS_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ratings_save(d: dict) -> None:
+    try:
+        RATINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RATINGS_FILE.write_text(json.dumps(d), encoding="utf-8")
+    except OSError as exc:
+        print(f"דירוגים: שמירת המצב נכשלה ({type(exc).__name__})", flush=True)
+
+
+def rating_lists() -> tuple:
+    """(מוחזקות, מועמדות, בעיות) לכל חשבון מוגדר."""
+    held, cand, problems = {}, {}, []
+    avail = accounts_available()
+    for acct in [a for a in RATING_ACCTS if a in avail]:
+        label = PLAN_LABEL[acct]
+        with using(acct):
+            ok, pos = api("GET", f"{base()}/v2/positions")
+            if ok:
+                held[acct] = {_alp(p["symbol"]) for p in pos}
+            else:           # בלי לדעת מה מוחזק אי אפשר להציע לא מכירה ולא קנייה
+                problems.append(f"{label}: {pos.get('error')}")
+                continue
+            try:
+                if acct == "swing":
+                    swing_state()
+                    for _ in range(30):
+                        if not _swing["running"]:
+                            break
+                        time.sleep(10)
+                    scan = _swing["data"] or {}
+                    if scan.get("day") != last_closed_day().isoformat():
+                        problems.append(f"{label}: אין סריקה מיום המסחר האחרון")
+                        rows = []
+                    else:
+                        rows = scan.get("rows") or []
+                elif acct == "graham":
+                    rows = [r for r in watchlist() if r.get("signal_kind") != "פסילה"]
+                else:
+                    rk = momentum_ranking()
+                    if rk.get("error"):
+                        problems.append(f"{label}: {rk['error']}")
+                    rows = rk.get("rows") or []
+            except Exception as exc:  # noqa: BLE001 - רשימה אחת שנכשלה לא עוצרת את השאר
+                problems.append(f"{label}: רשימת המועמדות נכשלה ({type(exc).__name__})")
+                rows = []
+        cand[acct] = {_alp(r["ticker"]) for r in rows}
+    return held, cand, problems
+
+
+def rating_buy_plan(acct: str, sym: str) -> tuple:
+    """(שורת קנייה, None) לפי כללי הגודל של החשבון, או (None, סיבה). בתוך using(acct)."""
+    b = _book()
+    if not b:
+        return None, "לא הצלחתי לקרוא את החשבון"
+    if sym in b["busy"]:
+        return None, "כבר מוחזקת או שיש פקודה פתוחה"
+    px = (latest_prices([sym]).get(sym) or {}).get("p")
+    if not px:
+        return None, "אין מחיר עדכני"
+    pending = {o.get("symbol") for o in b["orders"] if o.get("side") == "buy"}
+    count = len(b["held"] | pending)
+    if acct == "swing":
+        scan = _swing["data"] or {}
+        row = next((r for r in scan.get("rows") or [] if _alp(r["ticker"]) == sym), None)
+        if scan.get("day") != last_closed_day().isoformat() or not row:
+            return None, "אין לה אות סווינג היום"
+        if scan.get("market_ok") is False:
+            return None, "SPY מתחת לממוצע 200: אין כניסות חדשות"
+        smap = swing_map(force=True)
+        open_swing = len(b["held"] & set(smap)) + sum(
+            1 for o in b["orders"] if o.get("side") == "buy"
+            and str(o.get("client_order_id") or "").startswith(swing.ORDER_PREFIX))
+        plan = plans.plan_swing([dict(row, ticker=sym)], b["equity"], b["cash"], {sym: px},
+                                b["busy"], open_swing)
+        return (plan[0], None) if plan else (None, "לפי כלל הגודל לא יוצאת אף מניה (סיכון, מזומן או מקום)")
+    if acct == "graham":
+        row = next((r for r in watchlist() if _alp(r["ticker"]) == sym), None)
+        if not row or not plans.graham_candidates([row]):
+            return None, "לא עוברת את כלל הקנייה (פסילה או מומנטום לא חיובי)"
+        plan = plans.plan_graham([dict(row, ticker=sym)], b["equity"], b["cash"], {sym: px},
+                                 b["busy"], count)
+        return (plan[0], None) if plan else (None, "אין מקום פנוי או שאין מזומן למניה שלמה")
+    if count >= momentum.TOP_N:
+        return None, f"התיק מלא ({momentum.TOP_N})"
+    value = int(min(b["equity"] / momentum.TOP_N, b["cash"]) * 100) / 100
+    if value < momentum.MIN_TRADE:
+        return None, "אין מזומן"
+    return {"side": "buy", "ticker": sym, "value": value, "price": round(px, 2),
+            "qty": round(value / px, 4)}, None
+
+
+def _rating_request(side: str, acct: str, sym: str, events: list) -> tuple:
+    """(טקסט, None) לבקשה, או (None, הערה) אם אי אפשר להציע."""
+    head = f"{PLAN_LABEL[acct]} · בקשת {'מכירה' if side == 'sell' else 'קנייה'}: {sym}\n" \
+           f"{ratings.describe(events)}\n"
+    with using(acct):
+        if side == "sell":
+            ok, p = api("GET", f"{base()}/v2/positions/{sym}")
+            if not ok:
+                return None, f"{sym} ({PLAN_LABEL[acct]}): הורדת דירוג, אבל לא הצלחתי לקרוא את הפוזיציה"
+            gain = (_f(p.get("unrealized_plpc")) or 0) * 100
+            extra = " היא תיקנה שוב באיזון החודשי אם תישאר ב-20 המובילות." if acct == "momentum" else ""
+            return (head + f"מוחזק: {p.get('qty')} מניות, {_ltr(f'{gain:+.1f}%')}\n"
+                    "אישור = ביטול פקודות היציאה ומכירה של הכל במחיר השוק." + extra), None
+        p, why = rating_buy_plan(acct, sym)
+        if not p:
+            return None, f"{sym} ({PLAN_LABEL[acct]}): שודרגה, בלי הצעת קנייה - {why}"
+    if acct == "swing":
+        how = f"market עם סטופ {p['stop']}, סיכון ${p['risk']:,.0f}"
+    elif acct == "graham":
+        how = f"limit {p['price']}, יעד {p['target']}"
+    else:
+        how = "market ליום, בלי סטופ; תיבדק באיזון החודשי הבא"
+    return head + f"{p['qty']} × {p['price']} = ${p['value']:,.0f} ({how})", None
+
+
+def tg_offer_rating(side: str, acct: str, sym: str, text: str) -> bool:
+    chat = tg_chat()
+    if not chat:
+        return False
+    st = {"type": "rating", "tok": secrets.token_hex(4), "side": side, "acct": acct, "sym": sym}
+    word = "מכירה" if side == "sell" else "קנייה"
+    kb = {"inline_keyboard": [[{"text": f"אשר {word} של {sym}", "callback_data": f"ok|{st['tok']}"},
+                               {"text": "לא", "callback_data": f"no|{st['tok']}"}]]}
+    msg = tg_call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=kb)
+    _remember(st, msg)
+    return bool(msg)
+
+
+def execute_rating(side: str, acct: str, sym: str) -> str:
+    """אחרי לחיצה על אישור. הכל נבדק ומחושב מחדש."""
+    title = f"{PLAN_LABEL[acct]} - {sym}: "
+    with using(acct):
+        ok, clock = api("GET", f"{base()}/v2/clock")
+        if not ok or not clock.get("is_open"):
+            return title + "השוק סגור, לא נשלח כלום. שלח /ratings כשהוא פתוח."
+        if side == "sell":
+            ok, p = api("GET", f"{base()}/v2/positions/{sym}")
+            if not ok:
+                return title + f"לא נמכר. {p.get('error')}"
+            ok, data = close_position(sym)
+            return title + (f"נשלחה מכירה ({data.get('status')})" if ok else f"❌ {data.get('error')}")
+        p, why = rating_buy_plan(acct, sym)
+        if not p:
+            return title + f"לא נקנה: {why}"
+        stamp = f"{datetime.now():%Y%m%d%H%M%S}-{secrets.token_hex(2)}"
+        if acct == "swing":
+            order = plans.swing_order(p, f"{swing.ORDER_PREFIX}{sym}-{stamp}")
+        elif acct == "graham":
+            order = entry_order_body(sym, p["qty"], p["price"], p["target"])
+        else:
+            order = momentum.order_body(p, f"{momentum.ORDER_PREFIX}{sym}-{stamp}")
+        ok, data = api("POST", f"{base()}/v2/orders", data=json.dumps(order))
+        return title + (f"נשלחה קנייה, {p['qty']} מניות ({data.get('status')})" if ok
+                        else f"❌ {data.get('error')}")
+
+
+def ratings_check(resend: bool = False) -> str:
+    """בדיקה אחת: מושך, שולח בקשות, ומחזיר שורת סיכום. resend: גם מה שכבר נשלח (/ratings)."""
+    with _ratings_lock:
+        today = ny_day()
+        state = _ratings_state()
+        first = ratings.since(today, state)
+        seen = dict(state.get("seen") or {})
+        held, cand, problems = rating_lists()
+        syms = sorted(set().union(set(), *held.values(), *cand.values()))
+        events, failed = {}, []
+        for s in syms:
+            try:
+                ev = ratings.fresh(s, ratings.fetch(s), first, set() if resend else set(seen))
+            except Exception:  # noqa: BLE001
+                failed.append(s)
+                continue
+            if ev:
+                events[s] = ev
+        reqs, notes = ratings.requests_for(held, cand, events)
+        sent, unsent = 0, set()
+        for side, acct, sym, ev in reqs:
+            text, note = _rating_request(side, acct, sym, ev)
+            if note:
+                notes.append(note)
+            elif tg_offer_rating(side, acct, sym, text):
+                sent += 1
+            else:
+                unsent.add(sym)
+        # מה שלא נשלח נשאר "לא טופל" ויוצע שוב
+        for s, ev in events.items():
+            if s not in unsent:
+                seen.update({e["key"]: today.isoformat() for e in ev})
+        old = (today - timedelta(days=ratings.MAX_LOOKBACK + 7)).isoformat()
+        complete = bool(syms) and len(failed) <= len(syms) * 0.2
+        state.update(start=state.get("start") or first.isoformat(),
+                     seen={k: v for k, v in seen.items() if v >= old})
+        if complete:
+            state["day"] = today.isoformat()
+        _ratings_save(state)
+    lines = [f"דירוגי אנליסטים ({ratings.SOURCE}): נבדקו {len(syms) - len(failed)} מתוך {len(syms)} מניות, "
+             f"{sent} בקשות לאישור."]
+    if failed:
+        lines.append(f"לא הצלחתי לבדוק: {', '.join(failed[:15])}" + (" ..." if len(failed) > 15 else ""))
+    return "\n".join(lines + problems + notes)[:4000]
+
+
+def ratings_tick() -> None:
+    """פעם ביום מסחר, כשהשוק פתוח."""
+    if not accounts_available():
+        return
+    ok, clock = api("GET", f"{base()}/v2/clock")
+    if not ok or not clock.get("is_open"):
+        return
+    day = str(clock.get("timestamp", ""))[:10]
+    state = _remind_state()
+    if state.get("ratings") == day:
+        return
+    state["ratings"] = day          # נשמר מראש: עדיף לדלג על יום מאשר לשלוח בקשות פעמיים
+    _remind_save(state)
+    telegram_send(ratings_check())
+
+
 def keep_awake() -> str:
     """ב-Windows: המחשב לא נכנס לשינה כל עוד המסך רץ (המסך עצמו כן יכול לכבות).
     ב-8.10.2026 המחשב נרדם ב-14:56 והתעורר ב-16:59, וההודעה של פתיחת המסחר (16:30) לא נשלחה בזמן."""
@@ -2531,7 +2780,7 @@ def keep_awake() -> str:
 
 def remind_loop() -> None:
     while True:
-        for tick in (remind_tick, summary_tick, bars_tick):
+        for tick in (remind_tick, ratings_tick, summary_tick, bars_tick):
             try:
                 tick()
             except Exception as exc:  # noqa: BLE001 - תזכורת שנכשלה לא מפילה את השרת
@@ -2805,6 +3054,8 @@ def tg_result_text(kind: str, out: list) -> str:
 
 
 def _execute(st: dict) -> str:
+    if st["type"] == "rating":
+        return execute_rating(st["side"], st["acct"], st["sym"])
     if st["type"] == "sell":
         lines = ["סווינג - מכירה:"]
         with using("swing"):
@@ -2843,7 +3094,7 @@ def tg_handle_callback(cq: dict) -> None:
             _tg["pending"].pop(tok, None)     # לחיצה כפולה לא שולחת פעמיים
     if not st:
         tg_call("answerCallbackQuery", callback_query_id=cq["id"],
-                text="פג תוקף. שלח /plan לתוכנית חדשה", show_alert=True)
+                text="פג תוקף. שלח /plan או /ratings", show_alert=True)
         return
     if parts[0] == "t":
         tg_call("answerCallbackQuery", callback_query_id=cq["id"])
@@ -3035,7 +3286,7 @@ _bars_job = {"running": False}
 
 
 TG_HELP = ("פקודות: /plan - כל התוכניות לאישור; /swing, /graham - תוכנית אחת; "
-           "/momentum - איזון חודשי; "
+           "/momentum - איזון חודשי; /ratings - בדיקת דירוגי אנליסטים; "
            "/summary - סיכום היום; /link - קישור כניסה חדש למסך.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
 
 
@@ -3056,6 +3307,10 @@ def tg_handle_message(msg: dict) -> None:
         text = day_summary(day)
         if not tg_call("sendMessage", chat_id=chat, text=text, parse_mode="HTML"):
             tg_call("sendMessage", chat_id=chat, text=_plain(text))
+        return
+    if cmd == "/ratings":
+        tg_call("sendMessage", chat_id=chat, text="בודק דירוגים, זה לוקח דקה או שתיים...")
+        tg_call("sendMessage", chat_id=chat, text=ratings_check(resend=True))
         return
     kinds = {"/plan": list(TG_PLAN_KINDS), "/swing": ["swing"], "/graham": ["graham"],
              "/momentum": ["momentum"]}.get(cmd)
