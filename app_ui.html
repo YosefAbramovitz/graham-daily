@@ -460,6 +460,7 @@ async function loadStatus(){
     } catch (e) { /* בלי בורר */ }
     if (s.equity) bits.push(`<span class="pill">שווי ${Number(s.equity).toFixed(2)}$</span>`);
     if (s.buying_power) bits.push(`<span class="pill">כוח קנייה ${Number(s.buying_power).toFixed(2)}$</span>`);
+    showErr(s.error || "");
     bits.push(`<span class="grow"></span><span class="sm">עודכן ${new Date().toLocaleTimeString("he-IL")}</span>`);
     $("bar").innerHTML = bits.join("");
   } catch (e) { showErr(e.message); }
@@ -1016,7 +1017,7 @@ function swingRisk(){
   return v > 0 ? v : (SW && SW.equity ? SW.equity * SW.rules.risk_pct : 0);
 }
 function swingRiskChange(){
-  try { localStorage.setItem("swing:risk", $("swing-risk").value); } catch (e) {}
+  try { localStorage.setItem("swing:risk:1k", $("swing-risk").value); } catch (e) {}
   swingRows();
 }
 function swingSize(r){
@@ -1075,7 +1076,7 @@ async function loadSwing(){
     SW = await jget("/api/swing");
     const sc = SW.scan || {}, bt = SW.backtest || {};
     if (!$("swing-risk").value) {
-      let v = null; try { v = localStorage.getItem("swing:risk"); } catch (e) {}
+      let v = null; try { v = localStorage.getItem("swing:risk:1k"); } catch (e) {}
       $("swing-risk").value = v || (SW.equity ? Math.round(SW.equity * SW.rules.risk_pct) : "");
     }
     $("c-swing").textContent = (sc.rows || []).length;

@@ -21,7 +21,8 @@ import swing
 
 TOP_N = 20
 MONTHS = 3
-MIN_TRADE = 10.0        # הפרש קטן מזה (בדולרים) לא שווה פקודה
+MIN_TRADE = 1.0         # המינימום של אלפקה לפקודה בדולרים
+DRIFT = 0.02            # הפרש קטן מ-2% מגודל הפוזיציה לא שווה פקודה
 MIN_COVERAGE = 0.90     # פחות מזה מהמניות עם נרות = תקלת נתונים, לא מדרגים
 ORDER_PREFIX = "mom-"
 
@@ -68,6 +69,7 @@ def plan(top: List[dict], positions: Dict[str, dict], equity: float, cash: float
     picks = {r["ticker"]: r for r in top}
     slot = equity / TOP_N if equity > 0 else 0.0
     sells, buys = [], []
+    least = max(MIN_TRADE, DRIFT * slot)
     for sym, p in sorted(positions.items()):
         if sym in busy:
             continue
@@ -78,7 +80,7 @@ def plan(top: List[dict], positions: Dict[str, dict], equity: float, cash: float
         r = picks.get(sym)
         if not r:
             sells.append(_row("sell", sym, qty, qty * px, px, None, close_all=True))
-        elif qty * px - slot >= MIN_TRADE:
+        elif qty * px - slot >= least:
             part = math.floor((qty * px - slot) / px * 1e6) / 1e6
             sells.append(_row("sell", sym, part, part * px, px, r))
     for r in top:
@@ -88,7 +90,7 @@ def plan(top: List[dict], positions: Dict[str, dict], equity: float, cash: float
             continue
         held = float((positions.get(sym) or {}).get("qty") or 0)
         need = math.floor((slot - held * px) * 100) / 100
-        if need >= MIN_TRADE:
+        if need >= least:
             buys.append(_row("buy", sym, round(need / px, 4), need, px, r))
     # בלי מינוף: הקניות לא עוברות את המזומן ועוד מה שהמכירות אמורות להכניס
     return sells + fit_cash(buys, max(0.0, cash) + sum(s["value"] for s in sells))

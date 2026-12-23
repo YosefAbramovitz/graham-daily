@@ -498,10 +498,33 @@ def base() -> str:
     return LIVE_BASE if LIVE else PAPER_BASE
 
 
+CLOSED_MSG = ("החשבון הזה סגור באלפקה (איפוס יוצר חשבון חדש). "
+              "צריך לעדכן ב-.env את המפתחות של החשבון החדש.")
+ACCOUNT_PATHS = ("/v2/account", "/v2/positions", "/v2/orders")
+_status_cache: dict = {}        # מפתח -> (זמן הבדיקה, status)
+
+
+def account_closed() -> bool:
+    """חשבון סגור ממשיך להחזיר יתרה ופוזיציות ישנות, ולכן בודקים את ה-status. נשמר 5 דקות.
+    בדיקה שנכשלה לא חוסמת."""
+    key = creds()[0]
+    hit = _status_cache.get(key)
+    if not hit or time.time() - hit[0] > 300:
+        try:
+            r = requests.get(f"{base()}/v2/account", headers=headers(), timeout=25)
+            hit = (time.time(), r.json().get("status") if r.status_code == 200 else None)
+        except (requests.RequestException, ValueError):
+            return False
+        _status_cache[key] = hit
+    return hit[1] == "ACCOUNT_CLOSED"
+
+
 def api(method: str, url: str, **kw):
     """קריאה לאלפקה. מחזיר (ok, payload_or_error)."""
     if not creds():
         return False, {"error": "חסרים מפתחות. צור קובץ .env בתיקייה הזאת."}
+    if url.startswith(tuple(base() + p for p in ACCOUNT_PATHS)) and account_closed():
+        return False, {"error": CLOSED_MSG}
     try:
         r = requests.request(method, url, headers=headers(), timeout=25, **kw)
     except requests.RequestException as exc:
@@ -775,6 +798,8 @@ def status():
             out["equity"] = acct.get("equity")
             out["buying_power"] = acct.get("buying_power")
             out["account"] = acct.get("account_number")
+        else:
+            out["error"] = acct.get("error")
     return jsonify(out)
 
 
@@ -1359,7 +1384,7 @@ _spy_sim = {"at": 0.0, "key": None, "data": None}
 
 
 def fund_sim_rows(since_hint: Optional[str] = None, today: Optional[str] = None) -> List[dict]:
-    """קרנות סל בהדמיה (spy_sim.FUNDS): 10,000$ בכל אחת מיום ההתחלה (נקבע בפעם הראשונה
+    """קרנות סל בהדמיה (spy_sim.FUNDS): 1,000$ בכל אחת מיום ההתחלה (נקבע בפעם הראשונה
     ונשמר ב-spy_sim.json). הנרות והמחיר החי מאלפקה עם מפתח של חשבון כלשהו (נתוני שוק לא
     תלויים בחשבון). קרן שנכשלה מקבלת שורת שגיאה ולא מפילה את האחרות."""
     key = today or date.today().isoformat()
@@ -1369,8 +1394,17 @@ def fund_sim_rows(since_hint: Optional[str] = None, today: Optional[str] = None)
     if not avail:
         return []
     st = spy_sim.load_settings(SPY_SIM_FILE)
-    if not st.get("start"):
-        st = {"start": since_hint or date.today().isoformat(), "cash": spy_sim.CASH}
+    # סכום שונה מהנוכחי = נקודת התחלה מלפני איפוס החשבונות
+    if not st.get("start") or float(st.get("cash") or 0) != spy_sim.CASH:
+        opened = []                      # מתי נפתחו החשבונות הפעילים
+        for a in avail:
+            with using(a):
+                ok, acct = api("GET", f"{base()}/v2/account")
+            if ok and acct.get("created_at"):
+                opened.append(str(acct["created_at"])[:10])
+        if not (since_hint or opened):
+            return []                    # אין חשבון פעיל - לא קובעים נקודת התחלה
+        st = {"start": since_hint or min(opened), "cash": spy_sim.CASH}
         spy_sim.save_settings(SPY_SIM_FILE, st)
     start = date.fromisoformat(st["start"])
     syms = [f[0] for f in spy_sim.FUNDS]
@@ -1461,7 +1495,7 @@ def api_compare():
 
 REPLAY_CACHE = HERE / "replay_cache.json"
 REPLAY_LISTS = HERE / "replay_lists"         # tech_results.csv לפי commit, לא משתנה לעולם
-REPLAY_VERSION = 3          # 2: דולרים, קרנות סל מהפתיחה של היום הראשון; 3: מסנן מומנטום בגראהם
+REPLAY_VERSION = 4          # 4: 1,000$ לחשבון. 2: דולרים, קרנות סל מהפתיחה של היום הראשון; 3: מסנן מומנטום בגראהם
 TECH_HISTORY = ("https://api.github.com/repos/YosefAbramovitz/graham-daily/commits"
                 "?path=tech_results.csv&per_page=100&since={since}")
 TECH_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/{sha}/tech_results.csv"
@@ -2891,7 +2925,7 @@ def day_summary(day: str) -> str:
                              params={"period": "1A", "timeframe": "1D"})
         label = escape(labels.get(acct, acct))
         if not ok_a:
-            lines += ["", f"<b>{label}</b>: לא הצלחתי לקרוא את החשבון"]
+            lines += ["", f"<b>{label}</b>: {escape(str(a.get('error') or 'לא הצלחתי לקרוא את החשבון'))}"]
             continue
         eq = _f(a.get("equity")) or 0.0
         last = _f(a.get("last_equity")) or eq
@@ -2932,7 +2966,7 @@ def day_summary(day: str) -> str:
         since = sims[0]["since"] if sims else None
         head = "🏁 <b>השוואה" + (f" מ-{_ltr(_nice_day(since))}" if since else "") + "</b>"
         if sims:
-            head += "\nקרנות סל בהדמיה, 10,000$ בכל אחת"
+            head += f"\nקרנות סל בהדמיה, {spy_sim.CASH:,.0f}$ בכל אחת"
         rows = [f"{'':<7}{'total':>8}{'today':>9}"]
         for name, ret, pct in sorted(table, key=lambda r: -r[1]):
             mark = "*" if name in eng.values() else " "

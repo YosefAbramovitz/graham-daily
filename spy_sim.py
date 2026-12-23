@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-CASH = 10_000.0
+CASH = 1_000.0
 
 # קרנות הסל שמוצגות בהדמיה, באותו סכום ומאותו יום: (סימול, שם קצר, שם הקרן).
 # מלבד SPY - עשר הקרנות עם התשואה הגבוהה ביותר ב-5 השנים עד 2.10.2026 מבין

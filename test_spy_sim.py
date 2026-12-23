@@ -52,12 +52,12 @@ def test_app_builds_a_row_per_fund():
             app._swing_bars = lambda syms, s, e: {k: v for k, v in bars.items() if k in syms}
             app.last_trade = lambda sym: None
             app.SPY_SIM_FILE = Path(t) / "s.json"
-            spy_sim.save_settings(app.SPY_SIM_FILE, {"start": "2026-09-25", "cash": 10_000})
+            spy_sim.save_settings(app.SPY_SIM_FILE, {"start": "2026-09-25", "cash": spy_sim.CASH})
             app._spy_sim.update(at=0.0, key=None, data=None)
             rows = app.fund_sim_rows(today="2026-09-28")
             by = {r["id"]: r for r in rows}
             assert [r["id"] for r in rows] == [spy_sim.row_id(f[0]) for f in spy_sim.FUNDS]
-            assert abs(by["spy_sim"]["equity"] - 10_200) < 0.01
+            assert abs(by["spy_sim"]["equity"] - 1_020) < 0.01
             assert abs(by["sim_ppa"]["ret"] - 0.05) < 1e-9
             assert by["sim_cibr"].get("error")                 # בלי נרות: שגיאה, לא קריסה
             assert by["spy_sim"]["label"] == "S&P 500 · SPY (הדמיה)"
