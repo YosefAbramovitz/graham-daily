@@ -66,3 +66,13 @@ def test_app_builds_a_row_per_fund():
         finally:
             (app.accounts_available, app._swing_bars, app.last_trade, app.SPY_SIM_FILE) = saved
             app._spy_sim.update(at=0.0, key=None, data=None)
+
+
+def test_after_tax_only_on_gains():
+    r = spy_sim.after_tax(10_000, 12_000)
+    assert r["tax"] == 500 and r["equity_net"] == 11_500
+    assert abs(r["ret_net"] - 0.15) < 1e-12
+    loss = spy_sim.after_tax(10_000, 9_000)
+    assert loss["tax"] == 0 and loss["equity_net"] == 9_000 and abs(loss["ret_net"] + 0.1) < 1e-12
+    assert spy_sim.after_tax(None, 9_000)["ret_net"] is None
+    assert spy_sim.after_tax(0, 9_000)["ret_net"] is None
