@@ -73,6 +73,23 @@ def test_tunnel_guessing_locks_only_that_visitor():
     _run(check)
 
 
+def test_link_uses_public_url():
+    import os
+    old = os.environ.pop("PUBLIC_URL", None)
+    try:
+        assert app.public_url() == ""
+        for bad in ("http://graham-daily.trade", "https://", "graham-daily.trade"):
+            os.environ["PUBLIC_URL"] = bad
+            assert app.public_url() == "", bad
+        for good in ("https://graham-daily.trade", " https://graham-daily.trade/ "):
+            os.environ["PUBLIC_URL"] = good
+            assert app.public_url() == "https://graham-daily.trade/", good
+    finally:
+        os.environ.pop("PUBLIC_URL", None)
+        if old is not None:
+            os.environ["PUBLIC_URL"] = old
+
+
 def test_tunnel_refused_in_lan_mode():
     def check():
         app.PUBLIC = False

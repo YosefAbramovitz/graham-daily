@@ -47,6 +47,7 @@ TELEGRAM_BOT_TOKEN (בוט שיוצרים ב-@BotFather) ו-TELEGRAM_CHAT_ID. א
 נוצר, ונגיש ב-/ca.crt). CERT_MODE=letsencrypt ב-.env עובר ל-Let's Encrypt
 (צריך פורט 80 פתוח בראוטר). המחשב עצמו נכנס
 ב-http://127.0.0.1:5001, בלי תעודה. הקישור לטלגרם הוא https://<host>:5000/?t=...
+ואם יש PUBLIC_URL ב-.env (מנהרת Cloudflare אל 127.0.0.1:5001) - הכתובת שבו.
 בהפעלה הראשונה ווינדוס עשוי לשאול אם לאפשר לפייתון גישה לרשת: לאשר לרשת
 פרטית בלבד.
 
@@ -234,6 +235,12 @@ def is_old_token(given: str) -> bool:
 
 LINK_BASE = ""        # למשל https://host:5000/ ; נקבע ב-main
 LINK_PORT = 0         # ב---public: הקישור נבנה מה-IP החיצוני הנוכחי ולא מהשם ב-DNS
+
+
+def public_url() -> str:
+    """PUBLIC_URL ב-.env: הכתובת הקבועה מבחוץ (מנהרת Cloudflare), או "" אם אין."""
+    url = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+    return url + "/" if url.startswith("https://") and len(url) > len("https://") else ""
 
 
 def public_ip() -> Optional[str]:
@@ -3533,6 +3540,8 @@ def main() -> int:
         print(f"המסך רץ. במחשב הזה:  http://127.0.0.1:{LOCAL_PORT}")
         LINK_BASE = f"https://{host}:{port}/"      # גיבוי אם לא הצלחתי לברר את ה-IP
         LINK_PORT = port                             # הקישור לטלגרם עם ה-IP החיצוני
+        if public_url():                             # יש כתובת קבועה: היא קודמת ל-IP
+            LINK_BASE, LINK_PORT = public_url(), 0
         link = fresh_link()
         print("\nגישה מבחוץ (HTTPS, טוקן או מכשיר מאושר). פתח פעם אחת בכל מכשיר:")
         print(f"  {link}")
