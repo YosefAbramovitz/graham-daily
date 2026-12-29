@@ -5,9 +5,12 @@ export const COOKIE = "gd_device";
 const PAPER = "https://paper-api.alpaca.markets";
 const DATA = "https://data.alpaca.markets";
 const POSITIONS_CSV = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/positions.csv";
+const REPO_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/";
+const TECH_COMMITS = "https://api.github.com/repos/YosefAbramovitz/graham-daily/commits?path=tech_results.csv&per_page=1";
 const ACCOUNTS = [["swing", "סווינג", "ALPACA_SWING"], ["graham", "גראהם", "ALPACA_GRAHAM"],
   ["momentum", "מומנטום", "ALPACA_MOMENTUM"], ["book", "ספר (ניסוי)", "ALPACA_BOOK"]];
 const PROFIT_TARGET = 0.5, GRAHAM_HOLD = 365, SWING_HOLD = 20, EXPIRY_WARN = 14;
+const LIST_STALE_DAYS = 4;          // הסריקה רצה שלישי עד שבת, אז עד שלושה ימים ומשהו זה תקין
 const LINK_MINUTES = 10, LINKS_PER_WINDOW = 3, DEVICE_DAYS = 400;
 const MOMENTUM_WHY = "מומנטום: בלי יעד ובלי סטופ - יוצאת באיזון החודשי אם ירדה מ-20 המובילות";
 const BOOK_WHY = "תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום)";
@@ -264,6 +267,43 @@ export async function compareFunds(deps, a, since) {
   return FUNDS.map(f => fundRow(f, bars[f[0]], since, num(live && live.trades && live.trades[f[0]] && live.trades[f[0]].p)));
 }
 
+// ---------- רשימת מעקב (השדות כמו ב-_parse_watch ב-app.py) ----------
+export function parseCsv(text) {
+  const rows = []; let row = [], cell = "", quoted = false;
+  const s = String(text || "").replace(/^\uFEFF/, "");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quoted) { if (c !== '"') cell += c; else if (s[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell.replace(/\r$/, "")); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
+  const head = (rows.shift() || []).map(h => h.trim());
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h, (r[i] || "").trim()])));
+}
+export const watchRows = text => parseCsv(text).filter(r => r.ticker).map(r => ({
+  ticker: r.ticker.toUpperCase(), name: r.name || "", sector: r.sector || "", signal: r.signal || "", signal_kind: r.signal_kind || "",
+  price: num(r.price), rsi: num(r.rsi), quality_score: num(r.quality_score), ebit_ev: num(r.ebit_ev), value_rank: num(r.value_rank),
+  momentum_12_1: num(r.momentum_12_1), value_top: r.value_top === "כן" }));
+// הזמן נכתב ב-technical.yml. עד שהקובץ נוצר, או אם הוא חסר: זמן ה-commit של הרשימה
+async function listDate(deps) {
+  const get = async (url, headers) => { const r = await deps.fetch(url, { headers, cf: { cacheTtl: 600 }, signal: AbortSignal.timeout(10000) }); return r.ok ? r.json() : null; };
+  const meta = await soft(get(REPO_RAW + "tech_meta.json", {}));
+  const at = meta ? meta.at : ((await soft(get(TECH_COMMITS, { Accept: "application/vnd.github+json", "User-Agent": "cloudflare-worker" }))) || [])[0]?.commit?.committer?.date;
+  return Number.isFinite(Date.parse(at)) ? at : null;
+}
+export async function watchlist(deps, a) {
+  const [text, as_of] = await Promise.all([
+    soft(deps.fetch(REPO_RAW + "tech_results.csv", { cf: { cacheTtl: 300 }, signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.text() : "")), listDate(deps)]);
+  const rows = watchRows(text);
+  if (!rows.length) throw new Error("רשימת המעקב לא נטענה מ-GitHub");
+  const q = await soft(alpaca(deps, a, `${DATA}/v2/stocks/trades/latest?symbols=${encodeURIComponent(rows.map(r => r.ticker).join(","))}`));
+  for (const r of rows) r.last = num(q && q.trades && q.trades[r.ticker] && q.trades[r.ticker].p);
+  return { rows, as_of, stale: !as_of || deps.now() - Date.parse(as_of) > LIST_STALE_DAYS * 864e5, quotes_ok: !!q };
+}
+
 // ---------- כניסה ומכשירים ----------
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 export const sha = async s => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -351,6 +391,11 @@ export async function handle(req, deps, page) {
       const a = accts.find(x => x.id === id);
       return a ? json(200, await compareAccount(deps, a)) : json(404, { error: "לא נמצא" });
     } catch (e) { return json(502, { error: e.message }); }
+  }
+  if (req.path === "/api/watchlist" && !post) {
+    const accts = accounts(cfg);
+    if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
+    try { return json(200, await watchlist(deps, accts[0])); } catch (e) { return json(502, { error: e.message }); }
   }
   if (req.path === "/api/devices" && !post) {
     const { results } = await db.prepare("SELECT id, name, first_seen, last_seen FROM devices ORDER BY last_seen DESC").all();
