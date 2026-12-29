@@ -1,8 +1,8 @@
-// מסך צפייה בלבד. אין כאן שום קריאה לאלפקה שאינה GET, ואין נתיב ששולח או מבטל הוראה.
+// המסך בענן: קריאה, חישובים וכניסה. כל הקריאות לאלפקה בקובץ הזה הן GET. ההוראות נשלחות רק ב-trade.js.
 // החישובים זהים ל-app.py (live_row), swing.py ו-exit_orders.py.
 export const HOST = "view.graham-daily.trade";
 export const COOKIE = "gd_device";
-const PAPER = "https://paper-api.alpaca.markets";
+export const PAPER = "https://paper-api.alpaca.markets";
 const DATA = "https://data.alpaca.markets";
 const POSITIONS_CSV = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/positions.csv";
 export const REPO_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/";
@@ -68,7 +68,7 @@ export function holidays(y) {
   return holidayCache[y] = h;
 }
 export const isWeekday = d => wd(d) < 5;
-const isTrading = d => wd(d) < 5 && !holidays(+d.slice(0, 4)).has(d);
+export const isTrading = d => wd(d) < 5 && !holidays(+d.slice(0, 4)).has(d);
 export function exitDate(entry) {
   let d = entry;
   while (!isTrading(d)) d = addDays(d, 1);
@@ -167,6 +167,7 @@ async function alpaca(deps, a, url) {
   return r.json();
 }
 export const alpacaGet = (deps, a, path) => alpaca(deps, a, PAPER + path);
+export const alpacaData = (deps, a, path) => alpaca(deps, a, DATA + path);
 const soft = p => p.catch(() => null);
 const sum = (rows, k) => round(rows.reduce((s, r) => s + r[k], 0), 2);
 function balance(a) {
@@ -190,7 +191,7 @@ export async function view(deps, accts, want) {
   const csvD = csvDates(csv), fills = fillDates(closed), swings = swingEntries(closed);
   const rows = pos.map(p => liveRow(p, q && q.trades && q.trades[p.symbol], csvD[p.symbol] || fills[p.symbol] || null,
     !!csvD[p.symbol], flatOpen, today, a.id, swings)).sort((x, y) => (y.value || 0) - (x.value || 0));
-  const row = o => { const [target, stop] = legs(o); return { ticker: o.symbol, side: o.side, status: o.status, type: o.type, qty: o.qty,
+  const row = o => { const [target, stop] = legs(o); return { id: o.id, ticker: o.symbol, side: o.side, status: o.status, type: o.type, qty: o.qty,
     notional: o.notional, filled_qty: o.filled_qty, limit_price: o.limit_price, stop_price: o.stop_price, filled_avg_price: o.filled_avg_price,
     tif: o.time_in_force, submitted_at: o.submitted_at, filled_at: o.filled_at, target, stop }; };
   const since = addDays(today, -30);
@@ -288,7 +289,7 @@ export function parseCsv(text) {
 }
 export const watchRows = text => parseCsv(text).filter(r => r.ticker).map(r => ({
   ticker: r.ticker.toUpperCase(), name: r.name || "", sector: r.sector || "", signal: r.signal || "", signal_kind: r.signal_kind || "",
-  price: num(r.price), rsi: num(r.rsi), quality_score: num(r.quality_score), ebit_ev: num(r.ebit_ev), value_rank: num(r.value_rank),
+  price: num(r.price), rsi: num(r.rsi), quality_score: num(r.quality_score), ebit_ev: num(r.ebit_ev), atr_pct: num(r.atr_pct), value_rank: num(r.value_rank),
   momentum_12_1: num(r.momentum_12_1), value_top: r.value_top === "כן" }));
 // הזמן נכתב ב-technical.yml. עד שהקובץ נוצר, או אם הוא חסר: זמן ה-commit של הרשימה
 async function listDate(deps) {
@@ -312,8 +313,8 @@ const repoJson = (deps, name) => deps.fetch(REPO_RAW + name, { cf: { cacheTtl: 3
 export const swingScan = deps => soft(repoJson(deps, "swing_scan.json"));
 export const ratingsFile = deps => soft(repoJson(deps, "ratings_recent.json"));
 // יום המסחר האחרון שנסגר. שלוש שעות חסד: הסריקה מתחילה אחרי הסגירה ו-GitHub מאחר
-export function lastClosed(now) {
-  const ny = new Date(now - 7 * 36e5).toISOString(); let d = ny.slice(0, 10);
+export function lastClosed(now, hours = 7) {
+  const ny = new Date(now - hours * 36e5).toISOString(); let d = ny.slice(0, 10);
   if (!isTrading(d) || ny.slice(11, 16) < "16:15") do d = addDays(d, -1); while (!isTrading(d));
   return d;
 }
@@ -417,7 +418,7 @@ export async function handle(req, deps, page) {
   if (req.path === "/api/view" && !post) {
     const accts = accounts(cfg);
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
-    try { return json(200, await view(deps, accts, q.get("acct"))); } catch (e) { return json(502, { error: e.message }); }
+    try { return json(200, { ...await view(deps, accts, q.get("acct")), trading: await deps.trade.getState(deps, "trade") === "cloud" }); } catch (e) { return json(502, { error: e.message }); }
   }
   if (req.path === "/api/compare" && !post) {
     const accts = accounts(cfg), id = q.get("acct"), since = q.get("since");
@@ -440,6 +441,12 @@ export async function handle(req, deps, page) {
     const accts = accounts(cfg);
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
     try { return json(200, await swingSignals(deps, accts[0])); } catch (e) { return json(502, { error: e.message }); }
+  }
+  // תצוגת התוכנית. כל מה ששולח הוראות הוא POST ל-/api/trade/, אחרי בדיקת המכשיר והמקור למעלה
+  if (req.path === "/api/plan" && !post) return json(200, await deps.trade.planFor(deps, q.get("acct")));
+  if (req.path.startsWith("/api/trade/") && post) {
+    if (await deps.trade.getState(deps, "trade") !== "cloud") return json(403, { error: "המסחר מהענן כבוי" });
+    const r = await deps.trade.tradeApi(deps, req, q); return json(r.status, r.body);
   }
   if (req.path === "/api/devices" && !post) {
     const { results } = await db.prepare("SELECT id, name, first_seen, last_seen FROM devices ORDER BY last_seen DESC").all();

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>מסך צפייה</title>
+<title>מסך המסחר</title>
 <style>
 :root{
   --bg:#faf8f4; --paper:#fff; --ink:#1c1a17; --muted:#6f6a60; --line:#e5e1d8;
@@ -98,6 +98,11 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h3{margin:0 0 10px; font-size:17px}
 dialog .row{display:flex; justify-content:space-between; font-size:14px; padding:4px 0; border-bottom:1px solid var(--line)}
 dialog .acts{display:flex; gap:8px; margin-top:14px}
+dialog input{font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:100%; direction:ltr; text-align:left}
+dialog label{display:block; font-size:13px; margin-top:10px}
+dialog label.pick{display:flex; gap:8px; align-items:center; margin:0; padding:7px 0; border-bottom:1px solid var(--line)}
+dialog label.pick input{width:auto}
+#dlg .list{max-height:42vh; overflow-y:auto}
 .tabs{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px}
 .tab{font:inherit; font-size:14px; padding:7px 14px; border-radius:12px; border:1px solid var(--line); background:var(--paper); color:var(--ink); cursor:pointer; text-align:right}
 .tab[aria-pressed=true]{border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent)}
@@ -125,8 +130,8 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>מסך צפייה</h1>
-    <span class="pill">צפייה בלבד</span>
+    <h1>מסך המסחר</h1>
+    <span class="pill" id="modepill">חשבונות נייר</span>
     <span id="mkt" class="pill">…</span>
     <span class="grow"></span>
     <span class="live"><span class="dot" id="dot"></span><span id="age">טוען…</span></span>
@@ -159,11 +164,12 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
     <div id="sw-err"></div>
     <div class="foot" id="sw-f" style="margin:0 0 12px"></div>
     <div id="sw-t"><div class="empty">טוען…</div></div>
-    <p class="sm">השינוי ליד המחיר הוא מאז הסגירה שבה חושב האות. "סטופ" הוא 4 ATR מתחת למחיר העכשווי, לפי הכלל. ציון 0 לא נקנה בתוכנית. בבדיקה לאחור (2021-2025) התיק לפי הכלל הניב <bdi dir="ltr">11.2%</bdi> בשנה מול <bdi dir="ltr">14.7%</bdi> ב-SPY, והבדיקה סובלת מהטיית שורדים, כלומר התוצאה האמיתית כנראה נמוכה יותר. זה כלי סינון, לא המלצה לקנות או למכור. את ההוראות שולחים רק ממסך המסחר.</p>
+    <p class="sm">השינוי ליד המחיר הוא מאז הסגירה שבה חושב האות. "סטופ" הוא 4 ATR מתחת למחיר העכשווי, לפי הכלל. ציון 0 לא נקנה בתוכנית. בבדיקה לאחור (2021-2025) התיק לפי הכלל הניב <bdi dir="ltr">11.2%</bdi> בשנה מול <bdi dir="ltr">14.7%</bdi> ב-SPY, והבדיקה סובלת מהטיית שורדים, כלומר התוצאה האמיתית כנראה נמוכה יותר. זה כלי סינון, לא המלצה לקנות או למכור.</p>
   </div>
 
   <div id="main">
   <div class="tiles" id="tiles"></div>
+  <div class="foot" id="planbar" hidden><button class="btn" id="plan">הצג תוכנית לאישור</button></div>
 
   <h2>פוזיציות פתוחות <span class="pill" id="c-pos">…</span></h2>
   <div class="grid" id="grid"><div class="empty">טוען…</div></div>
@@ -186,6 +192,7 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
   </footer>
 </div>
 
+<dialog id="dlg"></dialog>
 <script nonce="__NONCE__">
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -253,7 +260,9 @@ function card(r){
     </div>
     ${r.why ? `<div class="why">${esc(r.why)}</div>` : ""}
     <div class="foot">${exitPill(r)}${r.exit_limit && r.target && Math.abs(r.exit_limit - r.target) > 0.01
-        ? `<span class="pill">יעד בפקודה ${n(usd(r.exit_limit))}</span>` : ""}</div>
+        ? `<span class="pill">יעד בפקודה ${n(usd(r.exit_limit))}</span>` : ""}
+      ${TRADE && r.swing ? `<button class="btn danger" data-sell="${esc(r.ticker)}">מכור הכול</button>` : ""}
+      ${TRADE && ACCT_NOW === "graham" && !r.swing && ["none", "expiring"].includes(r.exit_state) ? `<button class="btn" data-renew="${esc(r.ticker)}">חדש פקודת יציאה</button>` : ""}</div>
   </div>`;
 }
 
@@ -264,7 +273,7 @@ function pendingTable(rows){
   if (!rows.length) return `<div class="empty">אין קניות פתוחות. כל מה שנשלח כבר בוצע, בוטל או פקע.</div>`;
   return `<div class="card"><table id="pending"><thead><tr><th>סימול</th><th>מצב</th><th>כמות</th><th>בוצע</th>
       <th>מחיר לימיט</th><th>יעד</th><th>סטופ</th><th>תוקף</th><th>נשלחה</th></tr></thead><tbody>
-    ${rows.map(o => `<tr><td><b>${esc(o.ticker)}</b></td>
+    ${rows.map(o => `<tr><td><b>${esc(o.ticker)}</b>${TRADE && o.id ? `<div><button class="btn danger" data-cancel="${esc(o.id)}" data-s="${esc(o.ticker)}">בטל</button></div>` : ""}</td>
       <td><span class="pill ${o.status === "partially_filled" ? "ok" : "warn"}">${esc(ORDER_STATUS[o.status] || o.status)}</span></td>
       <td class="num">${o.qty != null ? fmtQty(o.qty) : usd(+o.notional)}</td>
       <td class="num">${fmtQty(o.filled_qty || 0)}</td>
@@ -293,6 +302,7 @@ function ordersTable(rows){
       <td class="num sm">${esc(when(o.submitted_at))}</td><td class="num sm">${esc(when(o.filled_at))}</td></tr>`).join("")}
     </tbody></table></div>`;
 }
+let TRADE = false, ACCT_NOW = "";
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
 let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
 let WL = !CMP && localStorage.getItem("wl") === "1", WL_AT = 0, WL_BUSY = false, WROWS = [], WKIND = "";
@@ -346,7 +356,7 @@ function drawWatch(){
     WROWS.filter(r => !WKIND || r.signal_kind === WKIND).map(r => {
       const out = r.signal_kind === "פסילה", chg = r.last && r.price ? r.last / r.price - 1 : null;
       return `<tr><td><b>${esc(r.ticker)}</b><div class="sm nm">${n(esc(r.name))}</div>
-        <span class="pill ${r.signal_kind === "כניסה" ? "ok" : out ? "no" : ""}">${esc(r.signal)}</span>${!out && !(r.momentum_12_1 > 0) ? ` <span class="pill warn">לא בתוכנית</span>` : ""}</td>
+        <span class="pill ${r.signal_kind === "כניסה" ? "ok" : out ? "no" : ""}">${esc(r.signal)}</span>${!out && !(r.momentum_12_1 > 0) ? ` <span class="pill warn">לא בתוכנית</span>` : ""}${TRADE && !out ? ` <button class="btn" data-buy="${esc(r.ticker)}" data-p="${r.last || r.price || ""}">קנה</button>` : ""}</td>
         <td class="num">${usd(r.last || r.price)}<div class="sm ${dir(chg)}">${chg == null ? "" : pct(chg)}</div></td>
         <td class="num">${r.rsi == null ? "—" : r.rsi.toFixed(0)}</td><td class="num">${r.quality_score ?? "—"}</td>
         <td class="num">${r.value_rank ? (r.value_top ? `<span class="pill ok">#${r.value_rank}</span>` : "#" + r.value_rank) : "—"}</td></tr>`; }).join("")}</tbody></table></div>`;
@@ -489,6 +499,8 @@ $("devs").addEventListener("click", async e => {
 
 function render(d){
   const a = d.account || {}, t = d.totals || {};
+  TRADE = !!d.trading; ACCT_NOW = d.acct;
+  $("modepill").textContent = TRADE ? "חשבונות נייר" : "צפייה בלבד"; $("planbar").hidden = !TRADE || !["swing","graham","momentum"].includes(d.acct);
   tabs(d);
   OPEN = d.market_open;
   if (d.market_open === null) { $("mkt").className = "pill"; $("mkt").textContent = "מצב השוק לא ידוע"; }
@@ -555,6 +567,64 @@ function tick(){
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); else clearTimeout(TIMER); });
 setInterval(tick, 1000);
+
+// ---------- הוראות: כל שליחה דורשת הקלדה של המילה באנגלית, והשרת בודק הכול מחדש ----------
+const dlg = $("dlg"); let SENDING = false;
+dlg.addEventListener("cancel", e => { if (SENDING) e.preventDefault(); });
+async function trade(op, body, acct){
+  const r = await fetch(`/api/trade/${op}?acct=${encodeURIComponent(acct)}`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const d = await r.json().catch(() => ({error: `שגיאה ${r.status}. בדוק ברשימת ההוראות אם זה נשלח.`}));
+  if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+  return d;
+}
+function closeDlg(){ dlg.close(); load(); }
+// word: מה מקלידים. run מחזיר את שורות התוצאה
+function ask(title, html, word, label, run, ready = () => true){
+  dlg.innerHTML = `<h3>${title}</h3>${html}<label>כדי לאשר, הקלד <b>${word}</b><input id="d-w" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    <div id="d-m"></div><div class="acts"><button class="btn primary" id="d-ok" disabled>${label}</button><button class="btn" id="d-no">סגור</button></div>`;
+  const ok = $("d-ok"), check = () => { ok.disabled = SENDING || $("d-w").value.trim().toUpperCase() !== word || !ready(); };
+  dlg.oninput = check;
+  $("d-no").onclick = () => { if (!SENDING) closeDlg(); };
+  ok.onclick = async () => {
+    if (SENDING) return;
+    SENDING = true; ok.disabled = $("d-no").disabled = true; $("d-m").innerHTML = `<p class="sm">שולח… לא לסגור.</p>`;
+    let out; try { out = await run(); } catch (e) { out = `<div class="err">${esc(e.message === "Failed to fetch" ? "החיבור נקטע. בדוק ברשימת ההוראות אם זה נשלח לפני שמנסים שוב." : e.message)}</div>`; }
+    SENDING = false; if ($("d-m")) { $("d-m").innerHTML = out; $("d-no").disabled = false; ok.hidden = true; $("d-w").disabled = true; }
+  };
+  if (!dlg.open) dlg.showModal();
+}
+const line = (k, v) => `<div class="row"><span>${k}</span><b>${v}</b></div>`;
+const done = t => `<p>${t}</p>`;
+function askPlan(){
+  const acct = ACCT_NOW, name = (ACCTS.find(a => a.id === acct) || {}).label || acct;
+  dlg.innerHTML = `<h3>תוכנית ${esc(name)}</h3><p class="sm">מחשב…</p><div class="acts"><button class="btn" id="d-no">סגור</button></div>`;
+  $("d-no").onclick = closeDlg; dlg.showModal();
+  fetch("/api/plan?acct=" + encodeURIComponent(acct), {cache:"no-store"}).then(r => r.json()).then(d => {
+    if (!dlg.open) return;
+    if (!d.plan || !d.plan.length) { dlg.querySelector("p").textContent = "אין מה לשלוח. " + (d.reason || d.error || ""); return; }
+    const detail = p => acct === "momentum" ? `${p.side === "sell" ? "מכירה" : "קנייה"} ${n(usd(p.value))}${p.rank ? ` · #${p.rank}` : " · יצאה מה-20"}`
+      : `${n(`${p.qty} × ${usd(p.price)} = ${usd(p.value, 0)}`)} · ${acct === "swing" ? `סטופ ${n(usd(p.stop))}` : `יעד ${n(usd(p.target))}`}`;
+    const on = () => [...dlg.querySelectorAll(".pick input:checked")].map(x => x.value);
+    ask(`תוכנית ${esc(name)}`, `<p class="sm">חשבון נייר, מזומן ${n(usd(d.cash, 0))}. המחירים מחושבים מחדש ברגע השליחה.${acct === "momentum" ? " קודם מכירות, ואחר כך קניות. רק כשהשוק פתוח." : ""} כלי סינון, לא המלצה.</p>
+      <div class="list">${d.plan.map(p => `<label class="pick"><input type="checkbox" value="${esc(p.ticker)}" checked><span><b>${n(esc(p.ticker))}</b> <span class="sm">${detail(p)}</span></span></label>`).join("")}</div>`,
+      "BUY", "שלח", async () => {
+        const r = await trade("plan", {confirm:"BUY", tickers: on()}, acct);
+        return (r.rows.length ? r.rows.map(x => `<div class="row"><span>${x.ok ? "✅" : "❌"} ${esc(x.ticker)}</span><b class="sm">${esc(x.ok ? x.status : x.error)}</b></div>`).join("") : done("לא נשלחה אף פקודה.")) + (r.note ? done(esc(r.note)) : "");
+      }, () => on().length > 0);
+  }).catch(() => { if (dlg.open) dlg.querySelector("p").textContent = "התוכנית לא נטענה. נסה שוב."; });
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-sell],[data-renew],[data-cancel],[data-buy],#plan"); if (!b || !TRADE) return;
+  const d = b.dataset, acct = ACCT_NOW;
+  if (b.id === "plan") return askPlan();
+  if (d.sell) return ask(`מכירת ${esc(d.sell)}`, `<p class="sm">הסטופ מבוטל, ואז כל הכמות נמכרת במחיר השוק. כשהשוק סגור, המכירה תתבצע בפתיחה.</p>`, "SELL", "מכור", async () => done(`נשלחה מכירה (${esc((await trade("sell", {confirm:"SELL", ticker:d.sell}, acct)).status)}).`));
+  if (d.cancel) return ask(`ביטול הקנייה של ${esc(d.s)}`, `<p class="sm">הפקודה עוד לא בוצעה. הביטול כולל גם את היעד והסטופ שלה.</p>`, "CANCEL", "בטל פקודה", async () => { await trade("cancel", {confirm:"CANCEL", id:d.cancel}, acct); return done("הביטול נשלח."); });
+  if (d.renew) return ask(`חידוש פקודת היציאה של ${esc(d.renew)}`, `<p class="sm">פקודות המכירה הישנות מבוטלות, ונשלחת פקודה חדשה ביעד ${n("+50%")} ממחיר הכניסה, בתוקף 90 יום.</p><label class="pick"><input type="checkbox" id="d-s"><span>להוסיף גם סטופ (2 ATR מתחת לכניסה)</span></label>`, "RENEW", "חדש",
+    async () => { const r = await trade("renew", {confirm:"RENEW", ticker:d.renew, use_stop:$("d-s").checked}, acct); return done(`נשלח. יעד ${n(usd(r.target))}${r.stop ? `, סטופ ${n(usd(r.stop))}` : ""}.`); });
+  const num = id => +$(id).value;
+  ask(`קניית ${esc(d.buy)} בחשבון גראהם`, `<p class="sm">פקודת לימיט, עם יעד מכירה ב-${n("+50%")}. לא המלצה.</p><label>מחיר מקסימלי למניה<input id="d-p" type="number" step="0.01" min="0" inputmode="decimal" value="${d.p ? (+d.p).toFixed(2) : ""}"></label><label>כמות מניות (שלמות)<input id="d-q" type="number" step="1" min="1" inputmode="numeric"></label>`, "BUY", "קנה",
+    async () => { const r = await trade("buy", {confirm:"BUY", ticker:d.buy, entry:num("d-p"), qty:num("d-q")}, "graham"); return done(`נשלחה קנייה של ${r.qty} מניות (${esc(r.status)}).`); }, () => num("d-p") > 0 && Number.isInteger(num("d-q")) && num("d-q") > 0);
+});
 mode();
 load();
 </script>

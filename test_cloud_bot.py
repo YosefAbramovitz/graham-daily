@@ -62,6 +62,28 @@ def test_webhook_is_set_only_after_cloud_answers():
     _run(check, [Resp(401, {}), Resp(200, {"ok": True, "updates": []}), Resp(200, {"ok": True, "result": True})])
 
 
+def test_morning_is_sent_from_one_place():
+    def check(_):
+        app._cloud["trade"] = None
+        assert app.cloud_morning()                       # עוד לא ידוע: מחכים
+        app._cloud_call(wait=False)
+        assert not app.cloud_morning()                   # ענן ישן בלי השדה: המחשב שולח
+        app._cloud_call(wait=False)
+        assert app.cloud_morning()
+        app._cloud_call(accept=[1])                      # תשובה בלי השדה לא משנה את המצב
+        assert app.cloud_morning()
+        app.api, real = (lambda *a, **k: (_ for _ in ()).throw(AssertionError("api"))), app.api
+        try:
+            app.remind_tick()
+            app.ratings_tick()
+        finally:
+            app.api = real
+        os.environ["TG_CLOUD"] = "0"
+        assert not app.cloud_morning()
+        app._cloud["trade"] = None
+    _run(check, [Resp(200, {"ok": True}), Resp(200, {"ok": True, "trade": "cloud"}), Resp(200, {"ok": True})])
+
+
 def test_switch_back_to_laptop():
     def check(_):
         assert app.cloud_bot()

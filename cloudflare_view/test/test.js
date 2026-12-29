@@ -44,7 +44,7 @@ export async function run(){
   eq("alpaca GET only",calls.filter(c=>c[0]!=="GET"),[]);
   eq("separate vars",C.envConfig({DB:{},TELEGRAM_CHAT_ID:" 5 ",OTHER:"x"}),{TELEGRAM_CHAT_ID:"5"});
   eq("APP_ENV wins",C.envConfig({TELEGRAM_CHAT_ID:"5",APP_ENV:"TELEGRAM_CHAT_ID=6"}),{TELEGRAM_CHAT_ID:"6"});
-  const db=DB(),deps={db,cfg,now:()=>t,fetch:mockFetch};
+  const db=DB(),deps={db,cfg,trade:{getState:async()=>"cloud"},now:()=>t,fetch:mockFetch};
   const go=(method,path,query="",x={})=>C.handle({method,path,query,host:C.HOST,cookie:"",origin:method==="POST"?"https://"+C.HOST:null,ua:"Android Chrome",ip:"1.1.1.1",body:"",...x},deps,PAGE);
   eq("other host",(await go("GET","/","",{host:"x.workers.dev"})).status,404);
   for(const p of ["/api/view","/api/devices","/api/compare","/api/watchlist"])eq("401 "+p,(await go("GET",p)).status,401);

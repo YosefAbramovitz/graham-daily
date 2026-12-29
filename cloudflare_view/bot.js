@@ -1,6 +1,8 @@
 // הבוט בענן. טלגרם שולח לכאן כל הודעה (webhook), ולכן הבוט עונה גם כשהמחשב כבוי.
-// ‏/link ו-/summary מטופלות כאן. כל מה שנוגע להוראות עובר בתור למחשב (tg_loop ב-app.py), שרק הוא שולח אותן.
-import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, ratingsFile, saveLink, sha, swingScan, verifySigned, view, watchRows, REPO_RAW, lastClosed } from "./core.js";
+// כשהמסחר בענן (state.trade = cloud) גם התוכניות והאישורים כאן (flow.js, trade.js). אחרת הם עוברים בתור למחשב (tg_loop ב-app.py).
+import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, ratingsFile, saveLink, sha, verifySigned, view } from "./core.js";
+import { cloudTrades, click, describe, fresh, ltr, offerPlan, offerRatings, ratingItems, say, tg } from "./flow.js";
+import { LABEL, alp } from "./trade.js";
 
 const ONLINE_MS = 45e3, WAIT_STEPS = 10, WAIT_MS = 2000, POLL_STEPS = 20, POLL_MS = 1000;
 const LAPTOP = ["/plan", "/swing", "/graham", "/momentum", "/ratings"];
@@ -11,16 +13,6 @@ const reply = (status, body) => ({ status, headers: { "Content-Type": "applicati
 
 // הסוד של ה-webhook נגזר מהטוקן של הבוט, כמו _webhook_secret ב-app.py
 export const webhookSecret = token => sha(`gd-webhook|${token}`);
-
-async function tg(deps, method, payload) {
-  try {
-    const r = await deps.fetch(`https://api.telegram.org/bot${deps.cfg.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) });
-    const j = await r.json();
-    return j.ok ? j.result : null;
-  } catch { return null; }
-}
-const say = (deps, text, extra) => tg(deps, "sendMessage", { chat_id: deps.cfg.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true, ...extra });
 
 async function sendSummary(deps, day) {
   const text = await daySummary(deps, day);
@@ -50,7 +42,7 @@ async function cloudLink(deps) {
   const tok = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
   await saveLink(deps, await sha(tok));
   await say(deps, `קישורי כניסה חדשים:\n\nמסך המסחר (מאפשר לשלוח פקודות):\nהמחשב כבוי או לא מחובר, ולכן המסך הזה לא זמין. הקישור הקודם שלו עדיין תקף.\n\n`
-    + `מסך הצפייה (בלי פקודות, עובד גם כשהמחשב כבוי):\nhttps://${HOST}/?t=${tok}\n\n`
+    + `המסך בענן (עובד גם כשהמחשב כבוי):\nhttps://${HOST}/?t=${tok}\n\n`
     + "אל תעביר את הקישורים הלאה. קישור חדש מבטל את הקודם של אותו מסך: מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם החדש.");
 }
 
@@ -60,13 +52,16 @@ async function onUpdate(deps, u) {
   if (cq ? String(cq.from && cq.from.id) !== chat : !m || String(m.chat && m.chat.id) !== chat) return;
   const cmd = cq ? "" : String(m.text || "").trim().split("@")[0].toLowerCase();
   if (!cq && !cmd.startsWith("/")) return;
-  const on = await online(deps), queue = on && (cq || LAPTOP.includes(cmd) || cmd === "/link");
+  const cloud = await cloudTrades(deps), on = await online(deps), queue = on && (cmd === "/link" || !cloud && (cq || LAPTOP.includes(cmd)));
   await deps.db.prepare("DELETE FROM updates WHERE at < ?").bind(deps.now() - 864e5).run();
   // טלגרם שולח שוב הודעה שלא קיבלה תשובה. אותו מספר לא מטופל פעמיים
   const r = await deps.db.prepare("INSERT OR IGNORE INTO updates (uid, body, at, state) VALUES (?, ?, ?, ?)")
     .bind(u.update_id, queue ? JSON.stringify(u) : "", deps.now(), queue ? 0 : 1).run();
   if (!r.meta.changes) return;
   if (queue) return waitForLaptop(deps, u);
+  if (cloud && cq) return click(deps, cq);
+  if (cloud && cmd === "/ratings") return say(deps, await offerRatings(deps, true).then(r => r.text).catch(e => `הדירוגים לא נבדקו: ${e.message}`));
+  if (cloud && LAPTOP.includes(cmd)) { for (const k of cmd === "/plan" ? ["swing", "graham"] : [cmd.slice(1)]) await offerPlan(deps, k); return; }
   if (cmd === "/ratings") return say(deps, await ratingsText(deps).catch(e => `הדירוגים לא נבדקו: ${e.message}`));
   if (cq || LAPTOP.includes(cmd)) return tellOffline(deps, u);
   if (cmd === "/link") return cloudLink(deps);
@@ -78,31 +73,11 @@ async function onUpdate(deps, u) {
   await say(deps, HELP);
 }
 
-// ---------- דירוגי אנליסטים כשהמחשב כבוי: מידע בלבד, בלי כפתורים ----------
-const alp = s => String(s).toUpperCase().replace("-", ".");
-// זהה ל-describe ב-ratings.py
-const describe = ev => [...ev].sort((a, b) => a.day < b.day ? 1 : a.day > b.day ? -1 : 0).map(e => {
-  const grade = e.from && e.from !== e.to ? `${e.from} → ${e.to}` : e.to;
-  return `• ${e.kind === "down" ? "הורדה" : e.action === "init" ? "תחילת סיקור" : "העלאה"}: ${e.firm}: ${ltr(grade)}${e.target ? `, יעד $${Math.round(e.target).toLocaleString("en-US")}` : ""} (${e.day})`;
-}).join("\n");
-const fresh = (f, now) => f && f.events && now - Date.parse(f.at) < 4 * 864e5;
+// ---------- דירוגי אנליסטים כשהמסחר במחשב והמחשב כבוי: מידע בלבד, בלי כפתורים ----------
 async function ratingsText(deps) {
-  const accts = accounts(deps.cfg).filter(a => a.id !== "book"), soft = p => p.catch(() => null);
-  const [f, scan, csv, ...pos] = await Promise.all([ratingsFile(deps), swingScan(deps),
-    soft(deps.fetch(REPO_RAW + "tech_results.csv", { signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.text() : "")),
-    ...accts.map(a => soft(alpacaGet(deps, a, "/v2/positions")))]);
-  if (!fresh(f, deps.now())) throw new Error("אין בדיקה עדכנית ב-GitHub");
-  const cand = { swing: scan && scan.as_of >= lastClosed(deps.now()) ? scan.rows.map(r => r.ticker) : [], graham: watchRows(csv).filter(r => r.signal_kind !== "פסילה").map(r => r.ticker),
-    momentum: (scan && scan.momentum && scan.momentum.tickers) || [] };
-  const out = [], problems = [];
-  accts.forEach((a, i) => {
-    if (!Array.isArray(pos[i])) { problems.push(`${a.label}: לא הצלחתי לקרוא את הפוזיציות.`); return; }
-    const held = new Set(pos[i].map(p => alp(p.symbol)));
-    for (const s of [...held].sort()) if ((f.events[s] || []).some(e => e.kind === "down")) out.push(`${a.label} · ${s} (מוחזקת)\n${describe(f.events[s])}`);
-    for (const s of [...new Set((cand[a.id] || []).map(alp))].sort())
-      if (!held.has(s) && (f.events[s] || []).length && f.events[s].every(e => e.kind === "up")) out.push(`${a.label} · ${s} (מועמדת)\n${describe(f.events[s])}`);
-  });
-  return [`דירוגי אנליסטים (Yahoo Finance), מאז ${f.since}: ${out.length ? "" : "אין שינויים במניות שלך ובמועמדות."}`, ...out, ...problems,
+  const { f, items, problems } = await ratingItems(deps);
+  return [`דירוגי אנליסטים (Yahoo Finance), מאז ${f.since}: ${items.length ? "" : "אין שינויים במניות שלך ובמועמדות."}`,
+    ...items.map(i => `${LABEL[i.acct]} · ${i.sym} (${i.side === "sell" ? "מוחזקת" : "מועמדת"})\n${describe(i.ev)}`), ...problems,
     "המחשב כבוי, ולכן זה מידע בלבד, בלי כפתורי אישור. לא ייעוץ השקעות."].join("\n\n").slice(0, 4000);
 }
 
@@ -116,7 +91,7 @@ export function alertItems(a, v, online) {
     if (r.exit_state === "none") add("none", r.swing ? 1 : 7, r.swing ? "אין סטופ פעיל באלפקה." : "אין פקודת יציאה פעילה באלפקה.");
     if (r.exit_state === "expiring") add(left <= 3 ? "exp3" : "exp14", 14, left <= 0 ? "פקודת היציאה פוקעת היום." : `פקודת היציאה פוקעת בעוד ${left} ימים.`);
     if (r.swing) {
-      if (d <= 0) { if (!online) add("due", 1, d === 0 ? "היום יום היציאה לפי כלל הסווינג." : `חלף מועד היציאה של הסווינג (${nice(r.deadline)}).`); }   // כשהמחשב דולק הוא שולח את זה עם כפתור מכירה
+      if (d <= 0) { if (!online) add("due", 1, d === 0 ? "היום יום היציאה לפי כלל הסווינג." : `חלף מועד היציאה של הסווינג (${nice(r.deadline)}).`); }   // נשלח בנפרד עם כפתור מכירה
       else if (d <= 4) add("soon", 14, `מועד היציאה של הסווינג מתקרב: ${nice(r.deadline)}.`);
       continue;
     }
@@ -140,11 +115,11 @@ export async function alertTick(deps, index, last) {
   let v;
   try { v = await view(deps, [a], a.id); if (!v.orders_ok || !v.history_ok) throw new Error("הפקודות לא נטענו"); }
   catch (e) { if (last) { await say(deps, `🔔 ${a.label}: לא הצלחתי לבדוק התראות היום (${e.message}).`); await put(done, c.day); } return "failed"; }
-  const on = await online(deps), items = [];
+  const on = await cloudTrades(deps) || await online(deps), items = [];
   const { results } = await deps.db.prepare("SELECT key, value FROM state WHERE key LIKE ?").bind(`alert:${a.id}:%`).all();
   const seen = Object.fromEntries(results.map(r => [r.key, r.value]));
   const all = alertItems(a, v, on);
-  if (!on) {                                                       // כשהמחשב דולק הוא בודק דירוגים בעצמו, עם כפתורים
+  if (!on) {                                                       // אחרת הדירוגים נשלחים בנפרד, עם כפתורים
     const f = await ratingsFile(deps);
     if (fresh(f, deps.now())) for (const r of v.rows) {
       const ev = (f.events[alp(r.ticker)] || []).filter(e => e.kind === "down");
@@ -155,7 +130,7 @@ export async function alertTick(deps, index, last) {
   if (items.length && !await say(deps, `🔔 התראות · ${a.label}\n\n${items.map(x => x[1]).join("\n")}\n\nתזכורת לפי הכללים שלך, לא ייעוץ השקעות.`.slice(0, 4000))) return "send failed";
   await put(done, c.day);
   for (const [k] of items) await put(k, c.day);
-  await deps.db.prepare("DELETE FROM state WHERE key LIKE 'alert:%' AND value < ?").bind(daysAgo(c.day, 40)).run();
+  await deps.db.prepare("DELETE FROM state WHERE (key LIKE 'alert:%' OR key LIKE 'rate:%') AND value < ?").bind(daysAgo(c.day, 40)).run();
   return `sent ${items.length}`;
 }
 
@@ -169,14 +144,15 @@ async function laptopPoll(deps, m) {
     }
     return reply(200, { ok: true, accepted: mine });
   }
+  const trade = await cloudTrades(deps) ? "cloud" : "laptop";       // app.py לא שולח תזכורות בוקר כשהמסחר בענן
   await deps.db.prepare("INSERT INTO state (key, value) VALUES ('laptop', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(deps.now())).run();
   for (let i = 0; i < POLL_STEPS; i++) {
     const { results } = await deps.db.prepare("SELECT body FROM updates WHERE state = 0 ORDER BY at, uid LIMIT 20").bind().all();
-    if (results.length) return reply(200, { ok: true, updates: results.map(x => JSON.parse(x.body)) });
+    if (results.length) return reply(200, { ok: true, trade, updates: results.map(x => JSON.parse(x.body)) });
     if (m.wait === false) break;
     await deps.sleep(POLL_MS);
   }
-  return reply(200, { ok: true, updates: [] });
+  return reply(200, { ok: true, trade, updates: [] });
 }
 
 // מחזיר null אם הבקשה לא שייכת לבוט
@@ -185,7 +161,10 @@ export async function handleBot(req, deps) {
   if (req.path === "/tg") {
     if (await sha(req.tgSecret || "") !== await sha(await webhookSecret(deps.cfg.TELEGRAM_BOT_TOKEN))) return blankPage(401);
     let u; try { u = JSON.parse(req.body); } catch { return reply(200, {}); }
-    deps.later(onUpdate(deps, u || {}).catch(e => console.error("tg", e && e.name)));
+    const work = onUpdate(deps, u || {}).catch(e => console.error("tg", e && e.name));
+    deps.later(work);
+    // אחרי התשובה לטלגרם נשארות 30 שניות בלבד. שליחת הוראות לא נקטעת באמצע: עונים כשהיא נגמרת
+    if (u && u.callback_query && await cloudTrades(deps)) await work;
     return reply(200, {});
   }
   if (req.path === "/" && req.query === "?t=bot") {
@@ -201,7 +180,6 @@ async function marketClock(deps) {
   const c = await alpacaGet(deps, a, "/v2/clock"), ts = String(c.timestamp);
   return { open: c.is_open, day: ts.slice(0, 10), time: ts.slice(11, 16) };
 }
-const ltr = t => `\u2066${t}\u2069`;
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
 const money = (v, sign) => (v < 0 ? "-" : sign ? "+" : "") + "$" + Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 });
 const signed = v => (v < 0 || Object.is(v, -0) ? "" : "+") + v.toFixed(2);

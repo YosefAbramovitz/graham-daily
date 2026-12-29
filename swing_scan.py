@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import app
+import momentum
 import ratings
 
 HERE = Path(__file__).resolve().parent
@@ -42,10 +43,27 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _momentum() -> dict:
+    try:
+        mom = app.momentum_ranking()
+    except Exception as exc:  # noqa: BLE001 - מומנטום שנכשל לא מפיל את הסווינג
+        mom = {"error": type(exc).__name__}
+    rows = [{k: r.get(k) for k in ("ticker", "rank", "ret")} for r in mom.get("rows") or []]
+    return {"asof": mom.get("asof"), "ref": mom.get("ref"), "error": mom.get("error"),
+            "tickers": [r["ticker"] for r in rows], "rows": rows}
+
+
 def scan_swing() -> int:
     day = app.last_closed_day()
-    if _read(SWING_FILE).get("day") == day.isoformat():
-        print(f"הסריקה של {day} כבר קיימת")
+    old = _read(SWING_FILE)
+    if old.get("day") == day.isoformat():
+        # ביום הראשון של חודש דירוג המומנטום מתחלף גם בלי סריקה חדשה
+        if (old.get("momentum") or {}).get("asof") != momentum.signal_days(app.ny_day())[1].isoformat():
+            old["momentum"] = _momentum()
+            _write(SWING_FILE, old)
+            print(f"דירוג המומנטום עודכן ל-{old['momentum'].get('asof')}")
+        else:
+            print(f"הסריקה של {day} כבר קיימת")
         return 0
     app._swing_run(day)
     res = app._swing["data"]
@@ -55,30 +73,41 @@ def scan_swing() -> int:
     if res.get("as_of") != day.isoformat() or res["priced"] < MIN_PRICED * res["universe"]:
         print(f"נתונים חלקיים: עד {res.get('as_of')}, {res['priced']} מתוך {res['universe']} מניות. לא נשמר.")
         return 1
-    try:
-        mom = app.momentum_ranking()
-    except Exception as exc:  # noqa: BLE001 - מומנטום שנכשל לא מפיל את הסווינג
-        mom = {"error": type(exc).__name__}
     out = {k: res[k] for k in ("as_of", "market_ok", "universe", "priced", "day")}
     out["rows"] = [{k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in r.items()}
                    for r in res["rows"]]          # NaN אינו JSON תקין בדפדפן
-    out.update(at=_now(), momentum={"asof": mom.get("asof"), "error": mom.get("error"),
-                                    "tickers": [r["ticker"] for r in mom.get("rows") or []]})
+    out.update(at=_now(), momentum=_momentum())
     _write(SWING_FILE, out)
     print(f"{day}: {len(res['rows'])} אותות, {res['priced']} מתוך {res['universe']} מניות")
     return 0
 
 
+def _reset_yahoo() -> None:
+    """שוכח את אסימון הכניסה של yfinance. אחרי כמה מאות בקשות Yahoo מתחיל לדחות אותו (Invalid Crumb)."""
+    try:
+        from yfinance.data import YfData
+        d = YfData()
+        d._crumb = d._cookie = None
+    except Exception:  # noqa: BLE001 - מבנה פנימי של הספרייה; בלי איפוס פשוט ננסה שוב
+        pass
+
+
 def scan_ratings(pause: float = 0.2) -> int:
-    old = _read(RATINGS_FILE).get("at")
+    prev = _read(RATINGS_FILE)
+    old = prev.get("at") if "empty" in prev else None      # קובץ בלי empty נכתב לפני הבדיקה של תשובות ריקות
     if old and datetime.now(timezone.utc) - datetime.fromisoformat(old.replace("Z", "+00:00")) < timedelta(hours=RATINGS_EVERY_H):
         print(f"הדירוגים נבדקו ב-{old}")
         return 0
     first = date.today() - timedelta(days=ratings.LOOKBACK)
-    syms, events, failed = app._swing_universe(), {}, 0
+    syms, events, failed, empty = app._swing_universe(), {}, 0, 0
     for i, s in enumerate(syms):
         try:
-            ev = ratings.fresh(s, ratings.fetch(s), first, set())
+            rows = ratings.fetch(s)
+            if not rows:                # yfinance בולע שגיאות ומחזיר ריק. לנסות פעם אחת עם כניסה חדשה ל-Yahoo
+                _reset_yahoo()
+                rows = ratings.fetch(s)
+                empty += not rows
+            ev = ratings.fresh(s, rows, first, set())
         except Exception:  # noqa: BLE001
             failed += 1
             if i >= 50 and failed > 0.5 * (i + 1):      # Yahoo חוסם: אין טעם להמשיך
@@ -87,11 +116,11 @@ def scan_ratings(pause: float = 0.2) -> int:
         if ev:
             events[app._alp(s)] = [{k: e[k] for k in ("day", "firm", "from", "to", "action", "target", "kind")} for e in ev]
         time.sleep(pause)
-    if not syms or failed > 0.2 * len(syms):
-        print(f"{failed} מתוך {len(syms)} מניות נכשלו. לא נשמר.")
+    if not syms or failed + empty > 0.2 * len(syms):
+        print(f"{failed} מתוך {len(syms)} מניות נכשלו ו-{empty} חזרו ריקות. לא נשמר.")
         return 1
     _write(RATINGS_FILE, {"at": _now(), "since": first.isoformat(), "checked": len(syms) - failed,
-                          "failed": failed, "events": events})
+                          "failed": failed, "empty": empty, "events": events})
     print(f"נבדקו {len(syms) - failed} מניות, שינויים ב-{len(events)}")
     return 0
 

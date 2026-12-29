@@ -2520,6 +2520,8 @@ def _remind_save(d: dict) -> None:
 
 
 def remind_tick() -> None:
+    if cloud_morning():
+        return
     state = _remind_state()
     last = state.get("day")
     if not accounts_available():
@@ -2821,7 +2823,7 @@ def ratings_check(resend: bool = False) -> str:
 
 def ratings_tick() -> None:
     """פעם ביום מסחר, כשהשוק פתוח."""
-    if not accounts_available():
+    if cloud_morning() or not accounts_available():
         return
     ok, clock = api("GET", f"{base()}/v2/clock")
     if not ok or not clock.get("is_open"):
@@ -3390,11 +3392,16 @@ def tg_handle_message(msg: dict) -> None:
 # הבוט בענן (cloudflare_view/bot.js): טלגרם שולח כל הודעה ל-Cloudflare, ולכן הבוט עונה גם
 # כשהמחשב כבוי. /link ו-/summary מטופלות שם כשצריך, וכל מה שנוגע להוראות מחכה כאן בתור.
 # TG_CLOUD=0 ב-.env מחזיר את הבוט למחשב.
-_cloud = {"pause": 5}
+_cloud = {"pause": 5, "trade": None}      # trade: cloud = הודעת הבוקר, הדירוגים והאישורים בענן
 
 
 def cloud_bot() -> bool:
     return os.environ.get("TG_CLOUD", "1").strip() != "0"
+
+
+def cloud_morning() -> bool:
+    """הודעת הבוקר והדירוגים נשלחים מהענן. לפני התשובה הראשונה של הענן מחכים, כדי לא לשלוח פעמיים."""
+    return cloud_bot() and _cloud["trade"] != "laptop"
 
 
 def _webhook_secret(bot: str) -> str:
@@ -3412,6 +3419,7 @@ def _cloud_call(timeout: float = 40, **body) -> Optional[dict]:
                           timeout=timeout, allow_redirects=False)
         j = r.json() if r.status_code == 200 else None
         if isinstance(j, dict) and j.get("ok"):
+            _cloud["trade"] = j.get("trade") or _cloud["trade"] or "laptop"
             return j
         # 401/429: חתימה או שעון שגויים. הפסקה ארוכה, כדי לא להגיע לחסימת ניחושים
         _cloud["pause"] = 200 if r.status_code in (401, 429) else 5
@@ -3520,7 +3528,7 @@ def link_message(link: Optional[str], head: str) -> str:
     main_part = link or "המסך לא רץ עם --lan או --public, אין קישור מהטלפון."
     view_part = view or "לא הצלחתי ליצור קישור חדש. הקישור הקודם שלו עדיין תקף."
     return (f"{head}\n\nמסך המסחר (מאפשר לשלוח פקודות):\n{main_part}\n\n"
-            f"מסך הצפייה (בלי פקודות, עובד גם כשהמחשב כבוי):\n{view_part}\n\n"
+            f"המסך בענן (עובד גם כשהמחשב כבוי):\n{view_part}\n\n"
             "אל תעביר את הקישורים הלאה. קישור חדש מבטל את הקודם של אותו מסך: "
             "מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם החדש.")
 
