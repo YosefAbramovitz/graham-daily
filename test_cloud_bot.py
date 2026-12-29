@@ -1,0 +1,88 @@
+"""הבוט בענן: בקשות חתומות, פקודה מטופלת רק אחרי שהענן אישר אותה, ו-TG_CLOUD=0 מחזיר למחשב."""
+import hashlib
+import hmac
+import os
+
+import app
+
+
+class Resp:
+    def __init__(self, status, body):
+        self.status_code, self._b = status, body
+
+    def json(self):
+        return self._b
+
+
+def _run(fn, answers):
+    calls, real, load, old = [], app.requests.post, app.load_env, dict(os.environ)
+    os.environ.update(TELEGRAM_BOT_TOKEN="bot-secret", TELEGRAM_CHAT_ID="42")
+    os.environ.pop("TG_CLOUD", None)
+    app.load_env = lambda: None          # לא לגעת ב-.env האמיתי
+
+    def post(url, **kw):
+        calls.append((url, kw["json"]))
+        return answers.pop(0)
+    app.requests.post = post
+    try:
+        fn(calls)
+    finally:
+        app.requests.post, app.load_env = real, load
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def test_only_accepted_updates_are_handled():
+    def check(calls):
+        assert [u["update_id"] for u in app._cloud_take()] == [6]
+        url, body = calls[0]
+        assert url == app.VIEW_URL + "?t=bot" and calls[1][1]["accept"] == [5, 6]
+        want = hmac.new(b"bot-secret", f"gd-bot-poll|{body['at']}".encode(), hashlib.sha256).hexdigest()
+        assert body["sig"] == want and "bot-secret" not in str(calls)
+    _run(check, [Resp(200, {"ok": True, "updates": [{"update_id": 5}, {"update_id": 6}]}),
+                 Resp(200, {"ok": True, "accepted": [6]})])
+
+
+def test_nothing_is_handled_when_accept_fails():
+    _run(lambda calls: _eq(app._cloud_take(), []),
+         [Resp(200, {"ok": True, "updates": [{"update_id": 5}]}), Resp(500, {})])
+
+
+def _eq(a, b):
+    assert a == b, (a, b)
+
+
+def test_webhook_is_set_only_after_cloud_answers():
+    def check(calls):
+        assert not app._cloud_connect() and len(calls) == 1 and app._cloud["pause"] == 200
+        assert app._cloud_connect()
+        url, body = calls[-1]
+        assert url.endswith("/setWebhook") and body["url"] == app.VIEW_URL + "tg"
+        assert body["secret_token"] == hashlib.sha256(b"gd-webhook|bot-secret").hexdigest()
+    _run(check, [Resp(401, {}), Resp(200, {"ok": True, "updates": []}), Resp(200, {"ok": True, "result": True})])
+
+
+def test_switch_back_to_laptop():
+    def check(_):
+        assert app.cloud_bot()
+        os.environ["TG_CLOUD"] = "0"
+        assert not app.cloud_bot()
+    _run(check, [])
+
+
+def main() -> int:
+    fails = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_"):
+            try:
+                fn()
+                print(f"ok   {name}")
+            except AssertionError as exc:
+                fails += 1
+                print(f"FAIL {name}: {exc}")
+    print(f"\n{fails} failures")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

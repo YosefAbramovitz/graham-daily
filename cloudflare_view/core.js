@@ -37,7 +37,7 @@ export function accounts(cfg) {
 }
 
 // ---------- תאריכים (מחרוזות YYYY-MM-DD) ----------
-const num = v => { if (v === null || v === undefined || v === "") return null; const x = Number(v); return Number.isFinite(x) ? x : null; };
+export const num = v => { if (v === null || v === undefined || v === "") return null; const x = Number(v); return Number.isFinite(x) ? x : null; };
 const round = (x, d) => { const f = 10 ** d; return Math.round((x + Number.EPSILON) * f) / f; };
 const day = ts => { const s = String(ts || "").slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(s) ? s : null; };
 const toMs = d => Date.parse(d + "T00:00:00Z");
@@ -67,6 +67,7 @@ export function holidays(y) {
   if (y >= 2022) h.add(observed(iso(y, 6, 19)));
   return holidayCache[y] = h;
 }
+export const isWeekday = d => wd(d) < 5;
 const isTrading = d => wd(d) < 5 && !holidays(+d.slice(0, 4)).has(d);
 export function exitDate(entry) {
   let d = entry;
@@ -165,6 +166,7 @@ async function alpaca(deps, a, url) {
   if (!r.ok) throw new Error(`אלפקה השיבה ${r.status}`);
   return r.json();
 }
+export const alpacaGet = (deps, a, path) => alpaca(deps, a, PAPER + path);
 const soft = p => p.catch(() => null);
 const sum = (rows, k) => round(rows.reduce((s, r) => s + r[k], 0), 2);
 function balance(a) {
@@ -232,14 +234,14 @@ export function accountRow(a, acct, hist, closed, pos) {
     buys: fills && fills.filter(o => o.side === "buy").length, sells: fills && fills.filter(o => o.side === "sell").length,
     since: points.length ? points[0][0] : null, points, history_ok: !!hist };
 }
-export function fundRow([sym, name, fund], bars, since, live) {
+export function fundRow([sym, name, fund], bars, since, live, today = "9999") {
   const row = { id: sym, label: name, symbol: sym, fund, sim: true };
   const pts = (bars || []).map(b => [String(b.t).slice(0, 10), Number(b.c)]).filter(p => p[0] >= since && p[1] > 0);
   if (!pts.length) return { ...row, error: `אין נתונים ל-${sym}` };
   const shares = FUND_CASH / pts[0][1], points = pts.map(p => [p[0], round(shares * p[1], 2)]);
   const equity = shares * (live > 0 ? live : pts[pts.length - 1][1]);
   return { ...row, equity: round(equity, 2), ret: equity / FUND_CASH - 1, maxdd: maxDrawdown([...points.map(p => p[1]), equity]),
-    since: pts[0][0], points: sym === "SPY" ? points : [] };
+    day_change: round(equity - ((points.filter(p => p[0] < today).pop() || [])[1] ?? FUND_CASH), 2), since: pts[0][0], points: sym === "SPY" ? points : [] };
 }
 // חשבון אחד בכל בקשה: מגבלת העיבוד בתוכנית החינמית היא לבקשה, ותקלה בחשבון אחד לא מפילה את האחרים
 export async function compareAccount(deps, a) {
@@ -249,7 +251,7 @@ export async function compareAccount(deps, a) {
   if (acct.status === "ACCOUNT_CLOSED") throw new Error("החשבון הזה סגור באלפקה. צריך לעדכן את המפתחות.");
   return accountRow(a, acct, hist, closed, pos);
 }
-export async function compareFunds(deps, a, since) {
+export async function compareFunds(deps, a, since, today = israelToday(deps.now())) {
   const symbols = FUNDS.map(f => f[0]).join(",");
   const load = async feed => {
     const bars = {}; let token = "";
@@ -265,7 +267,7 @@ export async function compareFunds(deps, a, since) {
   };
   const [bars, live] = await Promise.all([load("sip").catch(() => load("iex")),
     soft(alpaca(deps, a, `${DATA}/v2/stocks/trades/latest?symbols=${encodeURIComponent(symbols)}`))]);
-  return FUNDS.map(f => fundRow(f, bars[f[0]], since, num(live && live.trades && live.trades[f[0]] && live.trades[f[0]].p)));
+  return FUNDS.map(f => fundRow(f, bars[f[0]], since, num(live && live.trades && live.trades[f[0]] && live.trades[f[0]].p), today));
 }
 
 // ---------- רשימת מעקב (השדות כמו ב-_parse_watch ב-app.py) ----------
@@ -322,21 +324,28 @@ const json = (status, body) => ({ status, headers: { ...BASE, "Content-Type": "a
 const html = (status, body, nonce) => ({ status, body, headers: { ...BASE, "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": `default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` } });
 // דף ריק בלי הסבר, כמו blank_page ב-app.py: מי שלא מאושר לא לומד כלום על המסך
-const blank = (status, extra) => { const r = html(status, "<!doctype html><title></title>"); return { ...r, headers: { ...r.headers, ...extra } }; };
+export const blankPage = (status, extra) => { const r = html(status, "<!doctype html><title></title>"); return { ...r, headers: { ...r.headers, ...extra } }; };
 
-// רישום קישור חדש מהבוט (view_link ב-app.py). הבקשה חתומה בטוקן של הבוט, שידוע רק למחשב ול-Cloudflare,
-// ומגיע לכאן רק הגיבוב של הקישור. POST ל-"/?t=link", כי חומת האש מעבירה בלי עוגייה רק "/?t=".
-async function registerLink(req, deps) {
-  let m; try { m = JSON.parse(req.body); } catch { return false; }
-  const secret = deps.cfg.TELEGRAM_BOT_TOKEN, now = deps.now();
-  if (!secret || !m || !/^[0-9a-f]{64}$/.test(m.hash) || !/^[0-9a-f]{64}$/.test(m.sig) || !Number.isInteger(m.at)) return false;
-  if (Math.abs(now - m.at) > SIGN_MINUTES * 6e4) return false;
+// בקשות מהמחשב (app.py) חתומות בטוקן של הבוט, שידוע רק למחשב ול-Cloudflare. מחזיר את התוכן, או null אם החתימה שגויה.
+// הן POST ל-"/?t=...", כי חומת האש מעבירה בלי עוגייה רק "/?t=".
+export async function verifySigned(deps, body, message) {
+  let m; try { m = JSON.parse(body); } catch { return null; }
+  const secret = deps.cfg.TELEGRAM_BOT_TOKEN;
+  if (!secret || !m || !/^[0-9a-f]{64}$/.test(m.sig) || !Number.isInteger(m.at) || Math.abs(deps.now() - m.at) > SIGN_MINUTES * 6e4) return null;
   const enc = new TextEncoder(), k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const sig = Uint8Array.from(m.sig.match(/../g), x => parseInt(x, 16));
-  if (!await crypto.subtle.verify("HMAC", k, sig, enc.encode(`gd-view-link|${m.at}|${m.hash}`))) return false;
-  // used = 2: קישור מהבוט. IGNORE: שליחה חוזרת של אותה בקשה לא מחזירה קישור ישן לתוקף
-  await deps.db.prepare("INSERT OR IGNORE INTO links (id, created, used) VALUES (?, ?, 2)").bind(m.hash, now).run();
+  return await crypto.subtle.verify("HMAC", k, sig, enc.encode(message(m))) ? m : null;
+}
+// used = 2: קישור מהבוט. IGNORE: שליחה חוזרת של אותה בקשה לא מחזירה קישור ישן לתוקף
+export async function saveLink(deps, hash) {
+  await deps.db.prepare("INSERT OR IGNORE INTO links (id, created, used) VALUES (?, ?, 2)").bind(hash, deps.now()).run();
   await deps.db.prepare("DELETE FROM links WHERE id NOT IN (SELECT id FROM links ORDER BY created DESC LIMIT ?)").bind(LINKS_KEEP).run();
+}
+// קישור חדש שהמחשב יצר (view_link ב-app.py). מגיע לכאן רק הגיבוב שלו
+async function registerLink(req, deps) {
+  const m = await verifySigned(deps, req.body, m => `gd-view-link|${m.at}|${m.hash}`);
+  if (!m || !/^[0-9a-f]{64}$/.test(m.hash)) return false;
+  await saveLink(deps, m.hash);
   return true;
 }
 
@@ -346,15 +355,16 @@ export async function handle(req, deps, page) {
   const { db } = deps, now = deps.now(), cfg = deps.cfg, q = new URLSearchParams(req.query);
   const post = req.method === "POST";
   if (!post && req.method !== "GET") return json(405, { error: "method" });
-  const fail = async () => { await db.prepare("INSERT INTO failures (ip, at) VALUES (?, ?)").bind(req.ip, now).run(); return blank(401); };
+  const fail = async () => { await db.prepare("INSERT INTO failures (ip, at) VALUES (?, ?)").bind(req.ip, now).run(); return blankPage(401); };
   const locked = async () => {
     await db.prepare("DELETE FROM failures WHERE at < ?").bind(now - FAIL_MINUTES * 6e4).run();
     return (await db.prepare("SELECT COUNT(*) AS n FROM failures WHERE ip = ?").bind(req.ip).first()).n >= FAIL_LIMIT;
   };
   if (post && req.path === "/" && q.get("t") === "link") {
-    if (await locked()) return blank(429);
-    return await registerLink(req, deps) ? json(200, { ok: true }) : fail();
+    if (await registerLink(req, deps)) return json(200, { ok: true });
+    return await locked() ? blankPage(429) : fail();
   }
+  if (post && req.path === "/" && q.get("t") === "bot") return await locked() ? blankPage(429) : fail();      // חתום כבר טופל ב-bot.js
   if (post && req.origin !== `https://${HOST}`) return json(403, { error: "origin" });
 
   let dev = null; const c = cookie(req.cookie, COOKIE);
@@ -365,7 +375,7 @@ export async function handle(req, deps, page) {
 
   // אותם כללים כמו guard ב-app.py: הקישור האחרון מאשר, קישור ישן מסיר את המכשיר, וניחושים נחסמים
   if (q.has("t") && !post) {
-    if (await locked()) return blank(429);
+    if (await locked()) return blankPage(429);
     const h = await sha(q.get("t")), home = { status: 302, body: "", headers: { ...BASE, Location: "/" } };
     const last = await db.prepare("SELECT id FROM links WHERE used = 2 ORDER BY created DESC LIMIT 1").bind().first();
     if (last && last.id === h) {
@@ -376,12 +386,12 @@ export async function handle(req, deps, page) {
     }
     if (await db.prepare("SELECT id FROM links WHERE id = ?").bind(h).first()) {
       if (dev) await db.prepare("DELETE FROM devices WHERE id = ?").bind(dev.id).run();
-      return blank(401, { "Set-Cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` });
+      return blankPage(401, { "Set-Cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` });
     }
     return fail();
   }
 
-  if (!dev) return blank(401);
+  if (!dev) return blankPage(401);
 
   if (req.path === "/" && !post) { const nonce = random(); return html(200, page.replaceAll("__NONCE__", nonce), nonce); }
   if (req.path === "/api/view" && !post) {

@@ -1,18 +1,26 @@
 import { handle, envConfig } from "./core.js";
+import { handleBot, summaryTick } from "./bot.js";
 import PAGE from "./page.html";
 
+const makeDeps = (env, ctx) => ({ db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
+  sleep: ms => new Promise(r => setTimeout(r, ms)), later: p => ctx.waitUntil(p) });
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const u = new URL(request.url), h = request.headers;
     try {
-      const r = await handle({ method: request.method, host: u.hostname, path: u.pathname, query: u.search,
+      const req = { method: request.method, host: u.hostname, path: u.pathname, query: u.search,
         cookie: h.get("Cookie"), origin: h.get("Origin"), ua: h.get("User-Agent") || "", ip: h.get("CF-Connecting-IP") || "",
-        body: request.method === "POST" ? (await request.text()).slice(0, 2000) : "" },
-      { db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a) }, PAGE);
+        tgSecret: h.get("X-Telegram-Bot-Api-Secret-Token"),
+        body: request.method === "POST" ? (await request.text()).slice(0, u.pathname === "/tg" ? 100000 : 2000) : "" };
+      const deps = makeDeps(env, ctx), r = await handleBot(req, deps) || await handle(req, deps, PAGE);
       return new Response(r.body, { status: r.status, headers: r.headers });
     } catch (e) {
       console.error(e && e.name);              // בלי פרטים: השגיאה עלולה להכיל כתובת עם טוקן
       return new Response("שגיאה בשרת", { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     }
+  },
+  async scheduled(event, env, ctx) {
+    try { console.log("summary:", await summaryTick(makeDeps(env, ctx))); } catch (e) { console.error("summary", e && e.name); }
   },
 };
