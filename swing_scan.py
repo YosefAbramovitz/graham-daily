@@ -105,6 +105,11 @@ def main() -> int:
             print("חסרים הסודות ALPACA_API_KEY_ID ו-ALPACA_API_SECRET_KEY")
             return 1
         with app.using("main"):
+            # מפתח שנדחה: להיכשל מיד ולומר למה, ולא לנסות 1,500 מניות אחת אחת
+            ok, data = app.api("GET", f"{app.DATA_BASE}/v2/stocks/trades/latest", params={"symbols": "SPY"})
+            if not ok:
+                print(f"אלפקה דחתה את המפתח ששמור ב-GitHub: {data.get('error')}")
+                return 1
             return scan_swing()
     print(__doc__)
     return 2
