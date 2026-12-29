@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><script type="module">
+import * as T from "./test.js"; import * as C from "../core.js";
+const page=(await (await fetch("../page.html")).text()); const now=Date.now();
+window.__stub=async(u,o)=>{ if(u.startsWith("/api/view")){const d=await C.view({fetch:T.mockFetch,now:()=>now},C.accounts(T.cfg),new URL(u,location).searchParams.get("acct"));return new Response(JSON.stringify(d))}
+ return new Response(JSON.stringify({rows:[{id:"x",name:"Android Chrome",first_seen:now,last_seen:now,current:true}]}))};
+const f=document.createElement("iframe");f.style="position:fixed;inset:0;width:100%;height:100%;border:0";
+f.srcdoc=page.replace("<head>","<head><script>window.fetch=(u,o)=>parent.__stub(String(u),o);window.onerror=(m)=>{parent.__err=m}<\/script>");document.body.append(f);
+</script><body>

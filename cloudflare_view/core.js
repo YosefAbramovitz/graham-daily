@@ -1,0 +1,279 @@
+// מסך צפייה בלבד. אין כאן שום קריאה לאלפקה שאינה GET, ואין נתיב ששולח או מבטל הוראה.
+// החישובים זהים ל-app.py (live_row), swing.py ו-exit_orders.py.
+export const HOST = "view.graham-daily.trade";
+export const COOKIE = "gd_device";
+const PAPER = "https://paper-api.alpaca.markets";
+const DATA = "https://data.alpaca.markets";
+const POSITIONS_CSV = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/positions.csv";
+const ACCOUNTS = [["swing", "סווינג", "ALPACA_SWING"], ["graham", "גראהם", "ALPACA_GRAHAM"],
+  ["momentum", "מומנטום", "ALPACA_MOMENTUM"], ["book", "ספר (ניסוי)", "ALPACA_BOOK"]];
+const PROFIT_TARGET = 0.5, GRAHAM_HOLD = 365, SWING_HOLD = 20, EXPIRY_WARN = 14;
+const LINK_MINUTES = 10, LINKS_PER_WINDOW = 3, DEVICE_DAYS = 400;
+const MOMENTUM_WHY = "מומנטום: בלי יעד ובלי סטופ - יוצאת באיזון החודשי אם ירדה מ-20 המובילות";
+const BOOK_WHY = "תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום)";
+
+// ---------- הגדרות ----------
+export function parseEnv(text) {
+  const out = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z_0-9]+)\s*=\s*(.*?)\s*$/);
+    if (m) out[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return out;
+}
+export function accounts(cfg) {
+  return ACCOUNTS.filter(([, , p]) => cfg[p + "_KEY_ID"] && cfg[p + "_SECRET_KEY"])
+    .map(([id, label, p]) => ({ id, label, key: cfg[p + "_KEY_ID"], secret: cfg[p + "_SECRET_KEY"] }));
+}
+
+// ---------- תאריכים (מחרוזות YYYY-MM-DD) ----------
+const num = v => { if (v === null || v === undefined || v === "") return null; const x = Number(v); return Number.isFinite(x) ? x : null; };
+const round = (x, d) => { const f = 10 ** d; return Math.round((x + Number.EPSILON) * f) / f; };
+const day = ts => { const s = String(ts || "").slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(s) ? s : null; };
+const toMs = d => Date.parse(d + "T00:00:00Z");
+const fromMs = ms => new Date(ms).toISOString().slice(0, 10);
+export const addDays = (d, n) => fromMs(toMs(d) + n * 864e5);
+const diff = (a, b) => Math.round((toMs(a) - toMs(b)) / 864e5);
+const wd = d => (new Date(toMs(d)).getUTCDay() + 6) % 7;            // שני = 0, כמו ב-Python
+const iso = (y, m, d) => fromMs(Date.UTC(y, m - 1, d));
+export const israelToday = now => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date(now));
+
+function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = b >> 2, e = b % 4, f = Math.floor((b + 8) / 25),
+    g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = c >> 2, k = c % 4,
+    l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  return iso(y, Math.floor((h + l - 7 * m + 114) / 31), (h + l - 7 * m + 114) % 31 + 1);
+}
+const observed = d => wd(d) === 5 ? addDays(d, -1) : wd(d) === 6 ? addDays(d, 1) : d;
+const nth = (y, m, w, n) => { const d = iso(y, m, 1); return addDays(d, (w - wd(d) + 7) % 7 + 7 * (n - 1)); };
+const last = (y, m, w) => { const d = fromMs(Date.UTC(y, m, 0)); return addDays(d, -((wd(d) - w + 7) % 7)); };
+const holidayCache = {};
+export function holidays(y) {
+  if (holidayCache[y]) return holidayCache[y];
+  const h = new Set([nth(y, 1, 0, 3), nth(y, 2, 0, 3), addDays(easter(y), -2), last(y, 5, 0),
+    observed(iso(y, 7, 4)), nth(y, 9, 0, 1), nth(y, 11, 3, 4), observed(iso(y, 12, 25))]);
+  const ny = iso(y, 1, 1);
+  if (wd(ny) !== 5) h.add(observed(ny));
+  if (y >= 2022) h.add(observed(iso(y, 6, 19)));
+  return holidayCache[y] = h;
+}
+const isTrading = d => wd(d) < 5 && !holidays(+d.slice(0, 4)).has(d);
+export function exitDate(entry) {
+  let d = entry;
+  while (!isTrading(d)) d = addDays(d, 1);
+  for (let c = 1; c < SWING_HOLD;) { d = addDays(d, 1); if (isTrading(d)) c++; }
+  return d;
+}
+function tradingDaysBetween(a, b) { let n = 0; for (let d = a; d <= b; d = addDays(d, 1)) if (isTrading(d)) n++; return n; }
+
+// ---------- פקודות ----------
+export function flatten(orders) {
+  const out = [];
+  for (const o of orders || []) if (o && typeof o === "object") out.push(o, ...flatten(o.legs));
+  return out;
+}
+const exitOrders = (flat, sym) => (flat || []).filter(o => String(o.symbol || "").toUpperCase() === sym && o.side === "sell");
+function exitState(flat, sym, today) {
+  if (!flat) return { exit_state: "unknown", exit_days_left: null };
+  const mine = exitOrders(flat, sym);
+  if (!mine.length) return { exit_state: "none", exit_days_left: null };
+  const days = mine.map(o => day(o.expires_at)).filter(Boolean).sort();
+  if (!days.length) return { exit_state: "ok", exit_days_left: null };
+  const left = diff(days[0], today);
+  return { exit_state: left <= EXPIRY_WARN ? "expiring" : "ok", exit_days_left: left };
+}
+export function fillDates(orders) {
+  const out = {}, stopped = new Set();
+  for (const o of orders || []) {
+    const s = String(o.symbol || "").toUpperCase(), d = day(o.filled_at);
+    if (!s || stopped.has(s) || !d) continue;
+    if (o.side === "sell") { if (out[s]) stopped.add(s); continue; }
+    out[s] = d;
+  }
+  return out;
+}
+export function swingEntries(orders) {
+  const out = {}, sold = new Set();
+  for (const o of orders || []) {
+    const s = String(o.symbol || "").toUpperCase();
+    if (!s || !o.filled_at || out[s] || sold.has(s)) continue;
+    if (o.side !== "sell" && String(o.client_order_id || "").startsWith("swing-")) out[s] = day(o.filled_at);
+    else sold.add(s);
+  }
+  return out;
+}
+function legs(o) {
+  const l = o.legs || [], t = l.find(x => x.type === "limit" && x.limit_price), s = l.find(x => x.stop_price);
+  return [t ? num(t.limit_price) : null, s ? num(s.stop_price) : null];
+}
+export function csvDates(text) {
+  const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/), h = (lines.shift() || "").split(",").map(x => x.trim());
+  const t = h.indexOf("ticker"), e = h.indexOf("entry_date"), out = {};
+  if (t < 0 || e < 0) return out;
+  for (const line of lines) { const c = line.split(","), d = day((c[e] || "").trim()); if (c[t] && c[t].trim() && d) out[c[t].trim().toUpperCase()] = d; }
+  return out;
+}
+
+// ---------- שורת פוזיציה ----------
+export function liveRow(p, quote, ent, fromCsv, open, today, acct, swings) {
+  const sym = p.symbol, qty = num(p.qty) || 0, entry = num(p.avg_entry_price) || 0;
+  const lastP = num(quote && quote.p) || num(p.current_price) || 0, prev = num(p.lastday_price);
+  const gain = entry ? lastP / entry - 1 : 0;
+  let target = entry ? round(entry * (1 + PROFIT_TARGET), 2) : null, due = ent ? addDays(ent, GRAHAM_HOLD) : null;
+  const exits = exitOrders(open, sym);
+  const st = exits.find(o => o.stop_price), li = exits.find(o => o.type === "limit" && o.limit_price);
+  let action = "החזקה", sw = swings[sym]; const why = [];
+  if (acct === "momentum") { sw = null; due = null; target = null; why.push(MOMENTUM_WHY); }
+  else if (acct === "book") { action = "ספר"; due = null; target = null; why.push(BOOK_WHY); }
+  else if (sw) {
+    ent = sw; due = exitDate(sw); target = null;
+    if (today > due) { action = "מכירה"; why.push(`סווינג: חלף מועד היציאה ${due}`); }
+    else if (today === due) { action = "מכירה היום"; why.push(`סווינג: היום ה-${SWING_HOLD}, יציאה בסגירה`); }
+    else { action = "סווינג"; why.push(`סווינג: יום ${tradingDaysBetween(sw, today)} מתוך ${SWING_HOLD}, יציאה ב-${due}`); }
+  } else {
+    if (gain >= PROFIT_TARGET) { action = "מכירה"; why.push(`הרווח ${(gain * 100).toFixed(0)}% מעל יעד ה-50%`); }
+    if (due && today > due) { action = "מכירה"; why.push(`חלף המועד ${due}`); }
+    else if (due && action === "החזקה" && diff(due, today) <= 90) action = "מתקרב למועד";
+    if (action === "החזקה" && gain >= 0.4) action = "מתקרב ליעד";
+    if (!ent) why.push("אין תאריך כניסה"); else if (!fromCsv) why.push("תאריך הכניסה מאלפקה");
+  }
+  return { ticker: sym, qty, entry, last: lastP, value: round(qty * lastP, 2), cost: round(qty * entry, 2),
+    pl: round(qty * (lastP - entry), 2), gain: round(gain, 4),
+    day_change: prev ? round(lastP / prev - 1, 4) : null, day_pl: prev ? round(qty * (lastP - prev), 2) : null,
+    target, exit_limit: li ? num(li.limit_price) : null, stop: st ? num(st.stop_price) : null,
+    progress: entry && !sw && target ? round(gain / PROFIT_TARGET, 4) : null,
+    swing: !!sw, momentum: acct === "momentum", entry_date: ent || null, held_days: ent ? diff(today, ent) : null,
+    deadline: due, deadline_days: due ? diff(due, today) : null, action, why: why.join("; "), ...exitState(open, sym, today) };
+}
+
+// ---------- אלפקה: קריאה בלבד ----------
+async function alpaca(deps, a, url) {
+  let r;
+  try {
+    r = await deps.fetch(url, { method: "GET", headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret }, signal: AbortSignal.timeout(15000) });
+  } catch { throw new Error("אין חיבור לאלפקה"); }
+  if (!r.ok) throw new Error(`אלפקה השיבה ${r.status}`);
+  return r.json();
+}
+const soft = p => p.catch(() => null);
+const sum = (rows, k) => round(rows.reduce((s, r) => s + r[k], 0), 2);
+function balance(a) {
+  const eq = num(a && a.equity), le = num(a && a.last_equity);
+  return { equity: eq, cash: num(a && a.cash), buying_power: num(a && a.buying_power),
+    day_pl: eq !== null && le ? round(eq - le, 2) : null, day_pct: eq !== null && le ? round(eq / le - 1, 4) : null };
+}
+export async function view(deps, accts, want) {
+  const a = accts.find(x => x.id === want) || accts[0], today = israelToday(deps.now());
+  const get = p => alpaca(deps, a, PAPER + p);
+  const [pos, clock, open, all, csv, ...accs] = await Promise.all([
+    get("/v2/positions"), soft(get("/v2/clock")), soft(get("/v2/orders?status=open&limit=500&nested=true")),
+    soft(get("/v2/orders?status=all&limit=500&direction=desc&nested=true")),
+    a.id === "graham" ? soft(deps.fetch(POSITIONS_CSV, { cf: { cacheTtl: 600 } }).then(r => r.ok ? r.text() : "")) : null,
+    ...accts.map(x => soft(alpaca(deps, x, PAPER + "/v2/account")))]);
+  const mine = accs[accts.indexOf(a)];
+  if (mine && mine.status === "ACCOUNT_CLOSED") throw new Error("החשבון הזה סגור באלפקה. צריך לעדכן את המפתחות.");
+  const syms = pos.map(p => p.symbol);
+  const q = syms.length ? await soft(alpaca(deps, a, `${DATA}/v2/stocks/trades/latest?symbols=${encodeURIComponent(syms.join(","))}`)) : null;
+  const flatOpen = open ? flatten(open) : null, closed = flatten(all || []);
+  const csvD = csvDates(csv), fills = fillDates(closed), swings = swingEntries(closed);
+  const rows = pos.map(p => liveRow(p, q && q.trades && q.trades[p.symbol], csvD[p.symbol] || fills[p.symbol] || null,
+    !!csvD[p.symbol], flatOpen, today, a.id, swings)).sort((x, y) => (y.value || 0) - (x.value || 0));
+  const row = o => { const [target, stop] = legs(o); return { ticker: o.symbol, side: o.side, status: o.status, type: o.type, qty: o.qty,
+    notional: o.notional, filled_qty: o.filled_qty, limit_price: o.limit_price, stop_price: o.stop_price, filled_avg_price: o.filled_avg_price,
+    tif: o.time_in_force, submitted_at: o.submitted_at, filled_at: o.filled_at, target, stop }; };
+  const since = addDays(today, -30);
+  return { now: new Date(deps.now()).toISOString(), acct: a.id,
+    accounts: accts.map((x, i) => { const b = balance(accs[i]); return { id: x.id, label: x.label, equity: b.equity, day_pl: b.day_pl }; }),
+    market_open: clock ? clock.is_open : null, next_open: clock ? clock.next_open : null, next_close: clock ? clock.next_close : null,
+    account: balance(mine), totals: { value: sum(rows, "value"), cost: sum(rows, "cost"), pl: sum(rows, "pl") },
+    orders_ok: !!open, history_ok: !!all, rows, pending: (open || []).filter(o => o.side === "buy").map(row),
+    orders: (all || []).filter(o => o.status !== "canceled" && (day(o.submitted_at) || "") >= since).slice(0, 100).map(row) };
+}
+
+// ---------- כניסה ומכשירים ----------
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+export const sha = async s => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const cookie = (h, name) => { for (const p of String(h || "").split(";")) { const [k, ...v] = p.trim().split("="); if (k === name) return v.join("="); } return ""; };
+function deviceName(ua) {
+  const os = /iPhone|iPad/.exec(ua) ? "iPhone" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : "מכשיר";
+  const br = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung" : /Firefox/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
+  return (os + " " + br).trim();
+}
+const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+  "Strict-Transport-Security": "max-age=31536000", "X-Robots-Tag": "noindex" };
+const json = (status, body) => ({ status, headers: { ...BASE, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
+const html = (status, body, nonce) => ({ status, body, headers: { ...BASE, "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": `default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` } });
+const small = (status, inner) => html(status, `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>כניסה</title><style>:root{color-scheme:light dark}body{font:17px/1.6 system-ui,Arial,sans-serif;max-width:420px;margin:18vh auto 0;padding:0 20px;text-align:center}button{font:inherit;font-weight:600;padding:10px 22px;border-radius:999px;border:1px solid;cursor:pointer}</style>${inner}</html>`);
+const form = `<form method="post" action="/?t=request"><button>שלח לי קישור לטלגרם</button></form>`;
+
+// req: {method, host, path, query, cookie, origin, ua, ip, body}
+export async function handle(req, deps, page) {
+  if (req.host !== HOST) return { status: 404, headers: BASE, body: "" };
+  const { db } = deps, now = deps.now(), cfg = deps.cfg, q = new URLSearchParams(req.query);
+  const post = req.method === "POST";
+  if (!post && req.method !== "GET") return json(405, { error: "method" });
+  if (post && req.origin !== `https://${HOST}`) return json(403, { error: "origin" });
+
+  let dev = null; const c = cookie(req.cookie, COOKIE);
+  if (/^[0-9a-f]{64}$/.test(c)) {
+    dev = await db.prepare("SELECT id, last_seen FROM devices WHERE id = ?").bind(await sha(c)).first();
+    if (dev && now - dev.last_seen > 36e5) await db.prepare("UPDATE devices SET last_seen = ?, ip = ? WHERE id = ?").bind(now, req.ip, dev.id).run();
+  }
+
+  if (req.path === "/" && q.has("t")) {
+    const t = q.get("t"), window = now - LINK_MINUTES * 6e4;
+    if (dev) return { status: 302, headers: { ...BASE, Location: "/" }, body: "" };
+    if (post) {
+      if (t !== "request") return small(400, "<p>בקשה לא תקינה.</p>");
+      if (!cfg.TELEGRAM_BOT_TOKEN || !cfg.TELEGRAM_CHAT_ID) return small(503, "<p>המפתחות עוד לא הוזנו ב-Cloudflare.</p>");
+      const tok = random();
+      // הבדיקה והרישום בפקודה אחת, כדי שבקשות מקבילות לא יעקפו את המגבלה
+      const r = await db.prepare("INSERT INTO links (id, created, used) SELECT ?, ?, 0 WHERE (SELECT COUNT(*) FROM links WHERE created > ?) < ?")
+        .bind(await sha(tok), now, window, LINKS_PER_WINDOW).run();
+      if (!r.meta.changes) return small(429, `<p>נשלחו יותר מדי קישורים. נסה שוב בעוד ${LINK_MINUTES} דקות.</p>`);
+      await db.prepare("DELETE FROM links WHERE created < ?").bind(now - 864e5).run();
+      let ok = false;
+      try {
+        const s = await deps.fetch(`https://api.telegram.org/bot${cfg.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ chat_id: cfg.TELEGRAM_CHAT_ID, disable_web_page_preview: true,
+            text: `כניסה למסך הצפייה (${deviceName(req.ua)}).\nתקף ל-${LINK_MINUTES} דקות, לפעם אחת. לפתוח במכשיר שרוצים לאשר:\nhttps://${HOST}/?t=${tok}\n\nאם לא ביקשת, אפשר להתעלם.` }) });
+        ok = s.ok;
+      } catch { /* מדווחים למטה */ }
+      return ok ? small(200, "<h2>הקישור נשלח לטלגרם</h2><p>פתח אותו במכשיר הזה, בדפדפן שבו תשתמש.</p>") : small(502, "<p>השליחה לטלגרם נכשלה. נסה שוב.</p>");
+    }
+    if (!t) return small(200, `<h2>מסך צפייה</h2><p>המכשיר הזה עוד לא אושר.</p>${form}`);
+    if (/^[0-9a-f]{64}$/.test(t)) {
+      const r = await db.prepare("UPDATE links SET used = 1 WHERE id = ? AND used = 0 AND created > ?").bind(await sha(t), window).run();
+      if (r.meta.changes === 1) {
+        const id = random();
+        await db.prepare("INSERT INTO devices (id, name, ip, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)").bind(await sha(id), deviceName(req.ua), req.ip, now, now).run();
+        return { status: 302, body: "", headers: { ...BASE, Location: "/", "Set-Cookie": `${COOKIE}=${id}; Path=/; Max-Age=${DEVICE_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax` } };
+      }
+    }
+    return small(401, `<h2>הקישור לא תקף</h2><p>הוא פג או שכבר נוצל.</p>${form}`);
+  }
+
+  if (!dev) return req.path.startsWith("/api/") ? json(401, { error: "המכשיר לא מאושר", login: true })
+    : { status: 302, headers: { ...BASE, Location: "/?t=" }, body: "" };
+
+  if (req.path === "/" && !post) { const nonce = random(); return html(200, page.replaceAll("__NONCE__", nonce), nonce); }
+  if (req.path === "/api/view" && !post) {
+    const accts = accounts(cfg);
+    if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
+    try { return json(200, await view(deps, accts, q.get("acct"))); } catch (e) { return json(502, { error: e.message }); }
+  }
+  if (req.path === "/api/devices" && !post) {
+    const { results } = await db.prepare("SELECT id, name, first_seen, last_seen FROM devices ORDER BY last_seen DESC").all();
+    return json(200, { rows: results.map(r => ({ id: r.id.slice(0, 16), name: r.name, first_seen: r.first_seen, last_seen: r.last_seen, current: r.id === dev.id })) });
+  }
+  if (req.path === "/api/devices/remove" && post) {
+    let id = ""; try { id = String(JSON.parse(req.body).id); } catch { /* נדחה למטה */ }
+    if (!/^[0-9a-f]{16}$/.test(id)) return json(400, { error: "id" });
+    await db.prepare("DELETE FROM devices WHERE substr(id, 1, 16) = ?").bind(id).run();
+    return json(200, { ok: true });
+  }
+  return json(404, { error: "לא נמצא" });
+}
