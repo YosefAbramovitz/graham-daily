@@ -1,0 +1,66 @@
+name: Swing scan and ratings
+
+on:
+  schedule:
+    # אחרי הסגירה בניו יורק, וריצת גיבוי. GitHub מאחר לפעמים בשעות; סריקה שכבר קיימת מדולגת.
+    - cron: "47 21 * * 1-5"
+    - cron: "43 1 * * 2-6"
+    # לפני הפתיחה: דירוגי אנליסטים מהבוקר
+    - cron: "7 9 * * 1-5"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [swing_scan.py, .github/workflows/cloud_scan.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloud-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt flask
+
+      - name: Swing scan
+        id: swing
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: python swing_scan.py swing
+
+      - name: Analyst ratings
+        id: ratings
+        continue-on-error: true
+        run: python swing_scan.py ratings
+
+      - name: Commit and push results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in swing_scan.json ratings_recent.json; do [ -f "$f" ] && git add "$f"; done
+          if git diff --staged --quiet; then echo "אין שינוי"; exit 0; fi
+          git commit -m "Swing scan and ratings"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin main && git push; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+
+      - name: Fail if a stage failed
+        if: steps.swing.outcome == 'failure' || steps.ratings.outcome == 'failure'
+        run: exit 1

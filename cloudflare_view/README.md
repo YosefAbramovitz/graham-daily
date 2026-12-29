@@ -18,3 +18,5 @@ https://view.graham-daily.trade - חשבונות, פוזיציות והוראו�
 בדיקה: `python test/rec.py` מקליט תשובות אמיתיות של אלפקה ל-`fx.json` (לא נשמר ב-git), ואז
 `python -m http.server 48917 --bind 127.0.0.1` בתיקייה הזאת, `test/preview.html` בדפדפן, ובקונסול
 `(await import("./test.js")).run()`. אם משנים את כללי היציאה ב-`app.py`, לעדכן גם את `core.js`.
+- התראות (`alertTick` ב-bot.js): cron `40,45,50,55 14,15 * * MON-FRI` (UTC), חשבון אחד בכל הפעלה, פעם ביום מסחר.
+- אותות הסווינג ודירוגי האנליסטים מחושבים ב-GitHub Actions (`cloud_scan.yml`, `swing_scan.py`) ונקראים מהקבצים `swing_scan.json` ו-`ratings_recent.json`. הקבצים ציבוריים, ואין בהם מידע על התיק.

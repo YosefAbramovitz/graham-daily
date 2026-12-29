@@ -65,4 +65,35 @@ clock = { is_open: false, timestamp: "2026-12-30T16:05:00-05:00" }; eq("too earl
 clock = { is_open: false, timestamp: "2026-12-25T16:20:00-05:00" }; eq("holiday", await B.summaryTick(deps), "skip");
 clock = { is_open: false, timestamp: "2026-12-30T16:20:00-05:00" }; tgUp = false; eq("failed", await B.summaryTick(deps), "failed"); tgUp = true; eq("retried", await B.summaryTick(deps), "sent");
 hook = ""; eq("bot on laptop", await B.summaryTick(deps), "off");
-fs.rmSync(TMP, { recursive: true }); console.log(`${n - bad}/${n} passed`); process.exitCode = bad ? 1 : 0;
+fs.rmSync(TMP, { recursive: true }); // התראות על הפוזיציות
+{ const row = (o) => ({ ticker: "AAA", exit_state: "ok", exit_days_left: null, deadline_days: 200, deadline: "2027-07-01", gain: 0.1, swing: false, ...o });
+  const ids = (id, o, on) => B.alertItems({ id }, { rows: [row(o)] }, on).map(x => x[0]);
+  eq("quiet", ids("graham", {}), []); eq("momentum quiet", ids("momentum", { exit_state: "none" }), []);
+  eq("no exit", ids("graham", { exit_state: "none" }), ["AAA:none"]); eq("expiring", [ids("graham", { exit_state: "expiring", exit_days_left: 9 }), ids("graham", { exit_state: "expiring", exit_days_left: 2 })], [["AAA:exp14"], ["AAA:exp3"]]);
+  eq("graham dates", [30, 7, -1].map(d => ids("graham", { deadline_days: d })[0]), ["AAA:due30", "AAA:due7", "AAA:due"]); eq("target", ids("graham", { gain: 0.6 }), ["AAA:target"]);
+  eq("swing due", [ids("swing", { swing: true, deadline_days: 0 }), ids("swing", { swing: true, deadline_days: 0 }, true), ids("swing", { swing: true, deadline_days: 2 })], [["AAA:due"], [], ["AAA:soon"]]);
+  eq("no entry date", ids("graham", { deadline_days: null }), []); }
+const files = {}, real = deps.fetch, pos = [{ symbol: "AAA", qty: "2", avg_entry_price: "10", current_price: "11", lastday_price: "11" }]; let ordersUp = true;
+deps.fetch = async (u, o) => { const name = u.split("/").pop();
+  if (u.includes("githubusercontent")) return { ok: name in files, json: async () => files[name], text: async () => files[name] };
+  if (u.includes("/v2/positions")) return { ok: true, json: async () => pos };
+  if (u.includes("/v2/orders") && !ordersUp) return { ok: false, status: 500 };
+  return real(u, o); };
+t = Date.parse("2026-12-30T14:40:00Z"); sent = []; db.q.exec("DELETE FROM state");
+clock = { is_open: false, timestamp: "2026-12-30T09:40:00-05:00" }; eq("alerts closed", await B.alertTick(deps, 0, false), "closed"); clock.is_open = true;
+ordersUp = false; eq("alerts retry", [await B.alertTick(deps, 0, false), sent.length], ["failed", 0]); ordersUp = true;
+files["ratings_recent.json"] = { at: "2026-12-30T09:30:00Z", since: "2026-12-26", events: { AAA: [{ day: "2026-12-29", firm: "Firm", from: "Buy", to: "Hold", action: "down", target: 9, kind: "down" }], BBB: [{ day: "2026-12-29", firm: "F2", from: "", to: "Buy", action: "init", target: null, kind: "up" }] } };
+eq("alerts sent", [await B.alertTick(deps, 0, false), count("AAA: אין פקודת יציאה"), count("הורדת דירוג"), sent.length], ["sent 2", 1, 1, 1]);
+eq("alerts once a day", [await B.alertTick(deps, 0, true), sent.length, await B.alertTick(deps, 1, true)], ["sent before", 1, "no account"]);
+clock.timestamp = "2026-12-31T09:40:00-05:00"; eq("no repeat next day", [await B.alertTick(deps, 0, false), sent.length], ["sent 0", 1]);
+clock.timestamp = "2027-01-06T09:40:00-05:00"; eq("weekly repeat", [await B.alertTick(deps, 0, false), count("AAA: אין פקודת יציאה"), count("הורדת דירוג")], ["sent 1", 2, 1]);
+clock.timestamp = "2027-01-14T09:40:00-05:00"; tgUp = false; eq("telegram down", [await B.alertTick(deps, 0, false), db.q.prepare("SELECT value FROM state WHERE key='alerts:swing'").get().value], ["send failed", "2027-01-06"]); tgUp = true;
+eq("then sent", await B.alertTick(deps, 0, true), "sent 1");
+ordersUp = false; clock.timestamp = "2027-01-15T09:40:00-05:00"; sent = []; await B.alertTick(deps, 0, true); eq("failure reported once", [count("לא הצלחתי לבדוק"), await B.alertTick(deps, 0, true), sent.length], [1, "sent before", 1]); ordersUp = true;
+// ‏/ratings כשהמחשב כבוי: מידע בלבד
+sent = []; files["swing_scan.json"] = { as_of: "2026-12-29", rows: [{ ticker: "BBB" }], momentum: { tickers: [] } }; files["tech_results.csv"] = "ticker,signal_kind\nCCC,x\n";
+await update(msg(60, "/ratings")); await settle();
+eq("cloud ratings", [sent.length, count("סווינג · AAA (מוחזקת)"), count("סווינג · BBB (מועמדת)"), count("reply_markup")], [1, 1, 1, 0]);
+files["ratings_recent.json"].at = "2026-12-20T00:00:00Z"; await update(msg(61, "/ratings")); await settle(); eq("old ratings refused", count("אין בדיקה עדכנית"), 1);
+eq("last closed day", ["2026-12-29T19:00:00Z", "2026-12-29T23:30:00Z", "2026-12-27T12:00:00Z", "2026-12-26T01:00:00Z"].map(x => C.lastClosed(Date.parse(x))), ["2026-12-28", "2026-12-29", "2026-12-24", "2026-12-24"]);
+console.log(`${n - bad}/${n} passed`); process.exitCode = bad ? 1 : 0;
