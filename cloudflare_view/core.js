@@ -352,6 +352,7 @@ async function registerLink(req, deps) {
 // req: {method, host, path, query, cookie, origin, ua, ip, body}
 export async function handle(req, deps, page) {
   if (req.host !== HOST) return { status: 404, headers: BASE, body: "" };
+  if (req.secure === false) return blankPage(403);      // רק HTTPS, כמו guard ב-app.py
   const { db } = deps, now = deps.now(), cfg = deps.cfg, q = new URLSearchParams(req.query);
   const post = req.method === "POST";
   if (!post && req.method !== "GET") return json(405, { error: "method" });
