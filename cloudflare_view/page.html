@@ -112,6 +112,10 @@ dialog .acts{display:flex; gap:8px; margin-top:14px}
 .legend{display:flex; gap:4px 16px; flex-wrap:wrap; font-size:13px; margin-bottom:8px}
 .plot{position:relative; padding:12px 14px} .plot svg{display:block; width:100%; direction:ltr; touch-action:pan-y}
 .tip{position:absolute; top:44px; pointer-events:none; background:var(--paper); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow); padding:7px 10px; font-size:12px; white-space:nowrap}
+.nm{max-width:44vw; direction:ltr; text-align:right; overflow:hidden; text-overflow:ellipsis}
+#wl-t td,#wl-t th{padding-inline:8px}
+#wl-t .pill{display:inline-block; padding:2px 8px; font-size:11px}
+.btn[aria-pressed=true]{border-color:var(--accent); color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent)}
 details{margin-top:26px} summary{cursor:pointer; font-weight:600; font-size:16px}
 footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
 @media (max-width:420px){ .grid{grid-template-columns:1fr} .price{font-size:23px} }
@@ -139,6 +143,14 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
     <h2>דירוג לפי תשואה</h2>
     <div id="cmp-table"></div>
     <p class="sm">הקרנות הן הדמיה: 1,000$ בכל אחת, מהסגירה ביום שבו התחיל החשבון הראשון, כולל דיבידנדים. מלבד S&amp;P 500, הן נבחרו בדיעבד לפי התשואה הגבוהה בחמש השנים האחרונות, ולכן הן לא מדד הוגן ולא תחזית. לפני מסים. זה כלי מעקב, לא ייעוץ השקעות.</p>
+  </div>
+
+  <div id="wl" hidden>
+    <p class="sm" style="font-size:13px">המניות שהגיעו לשלב הטכני בסריקת גראהם, כולל מי שנפסלה בבדיקת האיכות. <span id="wl-asof"></span></p>
+    <div id="wl-err"></div>
+    <div class="foot" id="wl-f" style="margin:0 0 12px"></div>
+    <div id="wl-t"><div class="empty">טוען…</div></div>
+    <p class="sm">השינוי ליד המחיר הוא מאז הסריקה. "זולה" היא דירוג לפי תשואת הרווח התפעולי, ו-15 הזולות מסומנות: זה סדר קנייה, לא סימן איכות. "לא בתוכנית" = מומנטום שנתי לא חיובי, ולכן תוכנית גראהם לא קונה אותה. זה כלי סינון, לא המלצה לקנות או למכור.</p>
   </div>
 
   <div id="main">
@@ -274,32 +286,68 @@ function ordersTable(rows){
 }
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
 let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
+let WL = !CMP && localStorage.getItem("wl") === "1", WL_AT = 0, WL_BUSY = false, WROWS = [], WKIND = "";
 function tabs(d){
   ACCTS = d.accounts;
-  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && a.id === d.acct}">${esc(a.label)}
+  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && !WL && a.id === d.acct}">${esc(a.label)}
     <small>${n(usd(a.equity, 0))} · <span class="${dir(a.day_pl)}">${n(sgnUsd(a.day_pl))}</span> היום</small></button>`).join("")
-    + `<button class="tab" data-cmp="1" aria-pressed="${CMP}">השוואת חשבונות<small>תשואה, ירידות וקרנות סל</small></button>`;
+    + `<button class="tab" data-cmp="1" aria-pressed="${CMP}">השוואת חשבונות<small>תשואה, ירידות וקרנות סל</small></button>`
+    + `<button class="tab" data-wl="1" aria-pressed="${WL}">רשימת מעקב<small>מועמדות גראהם</small></button>`;
   if (CMP) compare();
+  if (WL) watch();
 }
 $("tabs").addEventListener("click", e => {
   const b = e.target.closest(".tab"); if (!b) return;
+  WL = !!b.dataset.wl; localStorage.setItem("wl", WL ? "1" : "");
   CMP = !!b.dataset.cmp; localStorage.setItem("cmp", CMP ? "1" : ""); mode();
   document.querySelectorAll(".tab").forEach(t => t.setAttribute("aria-pressed", t === b));
   if (CMP) { compare(); return; }
+  if (WL) { watch(); return; }
   ACCT = b.dataset.a; localStorage.setItem("acct", ACCT); LAST = {};
   BUSY = false; load();
 });
-$("now").addEventListener("click", () => { CMP_AT = 0; load(); });
+$("now").addEventListener("click", () => { CMP_AT = WL_AT = 0; load(); });
+
+// ---------- רשימת מעקב ----------
+async function watch(){
+  if (WL_BUSY || Date.now() - WL_AT < (OPEN ? 60000 : 300000)) return;
+  WL_BUSY = true;
+  try {
+    const r = await fetch("/api/watchlist", {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
+    if (r.status === 401) { location.reload(); return; }
+    if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+    WROWS = d.rows; WL_AT = Date.now();
+    $("wl-asof").innerHTML = d.as_of ? `הסריקה האחרונה: ${n(esc(when(d.as_of)))}.` : "";
+    $("wl-err").innerHTML = (d.stale ? `<div class="err">${d.as_of ? "הסריקה לא התעדכנה יותר מארבעה ימים. כדאי לבדוק את ההרצות ב-GitHub." : "לא הצלחתי לברר מתי הרשימה חושבה."}</div>` : "")
+      + (d.quotes_ok ? "" : `<div class="err">מחירים חיים לא נטענו. מוצג המחיר מהסריקה.</div>`);
+    drawWatch();
+  } catch (e) { $("wl-err").innerHTML = `<div class="err">${esc(e.message)}</div>`; if (!WROWS.length) $("wl-t").innerHTML = ""; }
+  finally { WL_BUSY = false; }
+}
+function drawWatch(){
+  const kinds = ["", ...new Set(WROWS.map(r => r.signal_kind).filter(Boolean))];
+  if (!kinds.includes(WKIND)) WKIND = "";
+  $("wl-f").innerHTML = kinds.map(k => `<button class="btn" data-k="${esc(k)}" aria-pressed="${k === WKIND}">${esc(k || "הכול")} ${WROWS.filter(r => !k || r.signal_kind === k).length}</button>`).join("");
+  $("wl-t").innerHTML = `<div class="card"><table><thead><tr><th>מניה ואיתות</th><th class="num">מחיר</th><th class="num">RSI</th><th class="num">איכות</th><th class="num">זולה</th></tr></thead><tbody>${
+    WROWS.filter(r => !WKIND || r.signal_kind === WKIND).map(r => {
+      const out = r.signal_kind === "פסילה", chg = r.last && r.price ? r.last / r.price - 1 : null;
+      return `<tr><td><b>${esc(r.ticker)}</b><div class="sm nm">${n(esc(r.name))}</div>
+        <span class="pill ${r.signal_kind === "כניסה" ? "ok" : out ? "no" : ""}">${esc(r.signal)}</span>${!out && !(r.momentum_12_1 > 0) ? ` <span class="pill warn">לא בתוכנית</span>` : ""}</td>
+        <td class="num">${usd(r.last || r.price)}<div class="sm ${dir(chg)}">${chg == null ? "" : pct(chg)}</div></td>
+        <td class="num">${r.rsi == null ? "—" : r.rsi.toFixed(0)}</td><td class="num">${r.quality_score ?? "—"}</td>
+        <td class="num">${r.value_rank ? (r.value_top ? `<span class="pill ok">#${r.value_rank}</span>` : "#" + r.value_rank) : "—"}</td></tr>`; }).join("")}</tbody></table></div>`;
+}
+$("wl-f").addEventListener("click", e => { const b = e.target.closest("[data-k]"); if (b) { WKIND = b.dataset.k; drawWatch(); } });
 
 // ---------- השוואת חשבונות ----------
 const COLOR = {swing:"var(--c-swing)", graham:"var(--c-graham)", momentum:"var(--c-momentum)", book:"var(--c-book)"};
 const colorOf = r => r.sim ? "var(--muted)" : COLOR[r.id] || "var(--accent)";
 const key = r => `<span class="k${r.sim ? " dash" : ""}" style="background:${colorOf(r)}"></span>`;
 const nice = d => d ? d.split("-").reverse().join(".") : "—";
-function mode(){ $("cmp").hidden = !CMP; $("main").hidden = CMP; }
+function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("main").hidden = CMP || WL; }
 async function part(q){
   const r = await fetch("/api/compare?" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
-  if (d.login) location.href = "/?t=";
+  if (r.status === 401) location.reload();
   if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
   return d;
 }
@@ -436,7 +484,7 @@ async function load(){
     const r = await fetch("/api/view?acct=" + encodeURIComponent(ACCT), {cache:"no-store"});
     const d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
     if (seq !== SEQ) return;
-    if (d.login) { location.href = "/?t="; return; }
+    if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
     render(d); LAST_OK = Date.now(); $("err").innerHTML = "";
   } catch (e) {

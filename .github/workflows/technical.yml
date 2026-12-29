@@ -87,6 +87,11 @@ jobs:
           MODE: ${{ inputs.mode || 'both' }}
         run: python tech_screener.py --in quality_results.csv --mode "$MODE" --out tech_results.csv --sleep 0.15
 
+      # מתי הרשימה חושבה. מסך הצפייה ב-Cloudflare מציג את זה ומזהיר כשהיא ישנה.
+      - name: Record when the list was computed
+        if: steps.gate.outputs.go == 'true'
+        run: echo "{\"at\":\"$(date -u +%FT%TZ)\"}" > tech_meta.json
+
       - name: Apply Graham's sell rule to open positions
         if: steps.gate.outputs.go == 'true'
         env:
@@ -105,7 +110,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add quality_results.csv tech_results.csv positions_status.csv docs/technical.html
+          git add quality_results.csv tech_results.csv tech_meta.json positions_status.csv docs/technical.html
           if git diff --staged --quiet; then
             echo "אין שינוי, אין מה לשמור"
             exit 0
