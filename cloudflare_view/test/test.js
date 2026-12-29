@@ -32,14 +32,17 @@ export async function run(){
     for(const r of x.rows){const m=g.rows.find(q=>q.ticker===r.ticker)||{};for(const k of Object.keys(m))eq(`${a.id} ${r.ticker} ${k}`,m[k],r[k]);}
     for(const p of x.pending){const m=g.pending.find(q=>q.ticker===p.ticker&&q.submitted_at===p.submitted_at)||{};for(const k of ["qty","target","stop","limit_price","status"])eq(`${a.id} pend ${k}`,m[k],p[k]);} }
   eq("alpaca GET only",calls.filter(c=>c[0]!=="GET"),[]);
+  eq("separate vars",C.envConfig({DB:{},TELEGRAM_CHAT_ID:" 5 ",OTHER:"x"}),{TELEGRAM_CHAT_ID:"5"});
+  eq("APP_ENV wins",C.envConfig({TELEGRAM_CHAT_ID:"5",APP_ENV:"TELEGRAM_CHAT_ID=6"}),{TELEGRAM_CHAT_ID:"6"});
   const db=DB(),deps={db,cfg,now:()=>t,fetch:mockFetch};
   const go=(method,path,query="",x={})=>C.handle({method,path,query,host:C.HOST,cookie:"",origin:method==="POST"?"https://"+C.HOST:null,ua:"Android Chrome",ip:"1.1.1.1",body:"",...x},deps,PAGE);
   eq("other host",(await go("GET","/","",{host:"x.workers.dev"})).status,404);
-  for(const p of ["/api/view","/api/devices"])eq("401 "+p,(await go("GET",p)).status,401);
+  for(const p of ["/api/view","/api/devices","/api/compare"])eq("401 "+p,(await go("GET",p)).status,401);
   eq("remove 401",(await go("POST","/api/devices/remove")).status,401);
   eq("home redirect",(await go("GET","/")).headers.Location,"/?t=");
   eq("foreign origin",(await go("POST","/","?t=request",{origin:"https://evil.example"})).status,403);
   eq("no origin",(await go("POST","/","?t=request",{origin:null})).status,403);
+  eq("referrer policy",(await go("GET","/","?t=")).headers["Referrer-Policy"],"same-origin");
   eq("bad tok",(await go("GET","/","?t="+"a".repeat(64))).status,401);
   eq("request",(await go("POST","/","?t=request")).status,200);
   const tok=sent[0].match(/\?t=([0-9a-f]{64})/)[1]; eq("stored hashed",db.links[0].id===tok,false);

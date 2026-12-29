@@ -4,7 +4,8 @@ https://view.graham-daily.trade - חשבונות, פוזיציות והוראו�
 
 - `core.js` - חישובים (זהים ל-`app.py` ול-`swing.py`), כניסה ומכשירים. כל הקריאות לאלפקה הן GET.
 - `worker.js` - מעטפת ל-Workers. `page.html` - הדף. `schema.sql` - טבלאות D1 (`graham-view`, חיבור `DB`).
-- סוד אחד, `APP_ENV`: שורות בפורמט `.env` עם `ALPACA_*` ו-`TELEGRAM_*`.
+- לשונית השוואה: `/api/compare?acct=` לכל חשבון ו-`/api/compare?since=` לקרנות, בבקשות נפרדות בגלל מגבלת העיבוד לבקשה. זהה ל-`/api/compare` ב-`app.py`, ו-`FUNDS` זהה ל-`spy_sim.py`.
+- מפתחות: כל אחד כמשתנה נפרד ב-Cloudflare (`ALPACA_*`, `TELEGRAM_*`), או כולם בסוד אחד, `APP_ENV`, בפורמט `.env`.
 - מכשיר חדש: `/?t=` -> כפתור ששולח לטלגרם קישור חד-פעמי ל-10 דקות.
 - workers.dev כבוי בכוונה: כללי חומת האש חלים רק על הדומיין.
 

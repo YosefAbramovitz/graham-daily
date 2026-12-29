@@ -102,6 +102,16 @@ dialog .acts{display:flex; gap:8px; margin-top:14px}
 .tab{font:inherit; font-size:14px; padding:7px 14px; border-radius:12px; border:1px solid var(--line); background:var(--paper); color:var(--ink); cursor:pointer; text-align:right}
 .tab[aria-pressed=true]{border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent)}
 .tab small{display:block; font-size:12px; color:var(--muted)}
+[hidden]{display:none!important}
+.k{display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-inline-end:6px}
+.k.dash{background:repeating-linear-gradient(90deg,var(--muted) 0 4px,transparent 4px 7px)!important}
+:root{--c-swing:#257de0; --c-graham:#f47230; --c-momentum:#00b894; --c-book:#f2a600}
+@media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){--c-swing:#338ced; --c-graham:#e76624; --c-momentum:#00a888; --c-book:#d28e05} }
+.crow{display:flex; justify-content:space-between; font-size:13px; padding:2px 0; color:var(--muted)}
+.crow b{color:var(--ink); font-variant-numeric:tabular-nums} .crow b.up{color:var(--good-ink)} .crow b.down{color:var(--bad-ink)}
+.legend{display:flex; gap:4px 16px; flex-wrap:wrap; font-size:13px; margin-bottom:8px}
+.plot{position:relative; padding:12px 14px} .plot svg{display:block; width:100%; direction:ltr; touch-action:pan-y}
+.tip{position:absolute; top:44px; pointer-events:none; background:var(--paper); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow); padding:7px 10px; font-size:12px; white-space:nowrap}
 details{margin-top:26px} summary{cursor:pointer; font-weight:600; font-size:16px}
 footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
 @media (max-width:420px){ .grid{grid-template-columns:1fr} .price{font-size:23px} }
@@ -120,6 +130,18 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
   <div class="tabs" id="tabs"></div>
   <div id="err"></div>
 
+  <div id="cmp" hidden>
+    <p class="sm" style="font-size:13px">כל חשבון נמדד מהיום הראשון שהיה בו כסף, אז לא כולם התחילו באותו יום. בחודשים הראשונים ההבדלים הם בעיקר רעש, והשוואה של ממש צריכה שנה ויותר.</p>
+    <div id="cmp-err"></div>
+    <div class="grid" id="cmp-cards"><div class="empty">טוען…</div></div>
+    <h2>תשואה מצטברת</h2>
+    <div class="card plot" id="cmp-plot"><div class="sm">טוען…</div></div>
+    <h2>דירוג לפי תשואה</h2>
+    <div id="cmp-table"></div>
+    <p class="sm">הקרנות הן הדמיה: 1,000$ בכל אחת, מהסגירה ביום שבו התחיל החשבון הראשון, כולל דיבידנדים. מלבד S&amp;P 500, הן נבחרו בדיעבד לפי התשואה הגבוהה בחמש השנים האחרונות, ולכן הן לא מדד הוגן ולא תחזית. לפני מסים. זה כלי מעקב, לא ייעוץ השקעות.</p>
+  </div>
+
+  <div id="main">
   <div class="tiles" id="tiles"></div>
 
   <h2>פוזיציות פתוחות <span class="pill" id="c-pos">…</span></h2>
@@ -130,6 +152,8 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
 
   <h2>הוראות מ-30 הימים האחרונים <span class="pill" id="c-ord">…</span></h2>
   <div id="ords"></div>
+
+  </div>
 
   <details id="devbox"><summary>מכשירים מאושרים במסך הזה</summary><div id="devs" style="margin-top:10px"></div></details>
 
@@ -249,17 +273,107 @@ function ordersTable(rows){
     </tbody></table></div>`;
 }
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
+let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
 function tabs(d){
-  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${a.id === d.acct}">${esc(a.label)}
-    <small>${n(usd(a.equity, 0))} · <span class="${dir(a.day_pl)}">${n(sgnUsd(a.day_pl))}</span> היום</small></button>`).join("");
+  ACCTS = d.accounts;
+  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && a.id === d.acct}">${esc(a.label)}
+    <small>${n(usd(a.equity, 0))} · <span class="${dir(a.day_pl)}">${n(sgnUsd(a.day_pl))}</span> היום</small></button>`).join("")
+    + `<button class="tab" data-cmp="1" aria-pressed="${CMP}">השוואת חשבונות<small>תשואה, ירידות וקרנות סל</small></button>`;
+  if (CMP) compare();
 }
 $("tabs").addEventListener("click", e => {
-  const b = e.target.closest("[data-a]"); if (!b) return;
-  ACCT = b.dataset.a; localStorage.setItem("acct", ACCT); LAST = {};
+  const b = e.target.closest(".tab"); if (!b) return;
+  CMP = !!b.dataset.cmp; localStorage.setItem("cmp", CMP ? "1" : ""); mode();
   document.querySelectorAll(".tab").forEach(t => t.setAttribute("aria-pressed", t === b));
+  if (CMP) { compare(); return; }
+  ACCT = b.dataset.a; localStorage.setItem("acct", ACCT); LAST = {};
   BUSY = false; load();
 });
-$("now").addEventListener("click", () => load());
+$("now").addEventListener("click", () => { CMP_AT = 0; load(); });
+
+// ---------- השוואת חשבונות ----------
+const COLOR = {swing:"var(--c-swing)", graham:"var(--c-graham)", momentum:"var(--c-momentum)", book:"var(--c-book)"};
+const colorOf = r => r.sim ? "var(--muted)" : COLOR[r.id] || "var(--accent)";
+const key = r => `<span class="k${r.sim ? " dash" : ""}" style="background:${colorOf(r)}"></span>`;
+const nice = d => d ? d.split("-").reverse().join(".") : "—";
+function mode(){ $("cmp").hidden = !CMP; $("main").hidden = CMP; }
+async function part(q){
+  const r = await fetch("/api/compare?" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
+  if (d.login) location.href = "/?t=";
+  if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+  return d;
+}
+async function compare(){
+  if (CMP_BUSY || Date.now() - CMP_AT < 300000 || !ACCTS.length) return;     // פעם ב-5 דקות, כמו במסך הקיים
+  CMP_BUSY = true;
+  try {
+    const rows = await Promise.all(ACCTS.map(a => part("acct=" + encodeURIComponent(a.id)).catch(e => ({id:a.id, label:a.label, error:e.message}))));
+    const since = rows.map(r => r.since).filter(Boolean).sort()[0];
+    let funds = [], bad = rows.some(r => r.error);
+    if (since) try { funds = (await part("since=" + since)).rows; $("cmp-err").innerHTML = ""; }
+      catch (e) { bad = true; $("cmp-err").innerHTML = `<div class="err">קרנות הסל לא נטענו: ${esc(e.message)}</div>`; }
+    drawCompare(rows, funds);
+    CMP_AT = bad ? Date.now() - 240000 : Date.now();                          // אחרי תקלה מנסים שוב כעבור דקה
+  } finally { CMP_BUSY = false; }
+}
+function drawCompare(rows, funds){
+  $("cmp-cards").innerHTML = rows.map(r => `<div class="pos"><div class="ph">${key(r)}<b>${esc(r.label)}</b></div>` + (r.error ? `<div class="err">${esc(r.error)}</div></div>` : `
+    <div class="pr"><span class="price">${usd(r.equity, 0)}</span><span class="chg ${dir(r.ret)}">${n(pct(r.ret))}</span></div>
+    ${r.history_ok ? "" : `<div class="err">ההיסטוריה לא נטענה, ולכן אין תשואה אמיתית.</div>`}
+    <div class="crow"><span>ירידה מקסימלית</span><b>${n(pct(r.maxdd))}</b></div>
+    <div class="crow"><span>מזומן</span><b>${n(usd(r.cash, 0))}</b></div>
+    <div class="crow"><span>פוזיציות</span><b>${r.positions ?? "—"}</b></div>
+    <div class="crow"><span>קניות / מכירות</span><b>${r.buys ?? "—"} / ${r.sells ?? "—"}</b></div>
+    <div class="crow"><span>מתחילת</span><b>${n(nice(r.since))}</b></div></div>`)).join("");
+  const ok = [...rows, ...funds].filter(r => !r.error && r.since).sort((a, b) => b.ret - a.ret);
+  $("cmp-table").innerHTML = `<div class="card"><table><thead><tr><th>שם</th><th class="num">תשואה</th><th class="num">ירידה מקסימלית</th><th class="num">מתחילת</th></tr></thead><tbody>${ok.map(r =>
+    `<tr><td>${r.sim ? `${esc(r.label)} <span class="sm">${n(esc(r.symbol))} · הדמיה</span>` : `${key(r)}<b>${esc(r.label)}</b>`}</td>
+     <td class="num ${dir(r.ret)}">${pct(r.ret)}</td><td class="num">${pct(r.maxdd)}</td><td class="num">${nice(r.since)}</td></tr>`).join("")}</tbody></table></div>`
+    + (funds.some(f => f.error) ? `<div class="err">${funds.filter(f => f.error).map(f => esc(f.error)).join(" · ")}</div>` : "");
+  PLOT = [...rows, ...funds.filter(f => f.symbol === "SPY")].filter(r => !r.error && r.points && r.points.length > 1);
+  plot();
+}
+function plot(){
+  const box = $("cmp-plot"), W = Math.max(280, box.clientWidth - 28), H = W < 500 ? 230 : 300, PL = 8, PR = 48, PT = 10, PB = 26;
+  if (!PLOT.length) { box.innerHTML = `<div class="sm">עוד אין מספיק היסטוריה לגרף.</div>`; return; }
+  const S = PLOT.map(r => ({r, m: new Map(r.points.map(p => [p[0], p[1] / r.points[0][1] - 1]))}));
+  const days = [...new Set(PLOT.flatMap(r => r.points.map(p => p[0])))].sort(), all = S.flatMap(s => [...s.m.values()]);
+  const a = Math.min(0, ...all), b = Math.max(0, ...all);
+  const step = [.0025,.005,.01,.02,.025,.05,.1,.2,.25,.5,1].find(x => (b - a) / x <= 5) || 1;
+  const lo = Math.floor(a / step - 1e-9) * step, hi = Math.ceil(b / step + 1e-9) * step;
+  const x = i => PL + i / Math.max(1, days.length - 1) * (W - PL - PR), y = v => H - PB - (v - lo) / (hi - lo) * (H - PT - PB);
+  let g = "";
+  for (let k = 0; lo + k * step <= hi + step / 2; k++) {
+    const t = lo + k * step, zero = Math.abs(t) < step / 100, yy = y(t).toFixed(1);
+    g += `<line x1="${PL}" x2="${W - PR}" y1="${yy}" y2="${yy}" stroke="${zero ? "var(--muted)" : "var(--line)"}"/><text x="${W - PR + 6}" y="${+yy + 4}" font-size="11" fill="var(--muted)">${zero ? "0%" : pct(t, step < .01 ? 2 : step === .025 ? 1 : 0)}</text>`;
+  }
+  const cnt = Math.min(days.length, W < 500 ? 3 : 6);
+  [...new Set(Array.from({length: cnt}, (_, k) => Math.round(k * (days.length - 1) / Math.max(1, cnt - 1))))].forEach((i, k, l) => {
+    const [yr, mo, dd] = days[i].split("-");
+    g += `<text x="${x(i).toFixed(1)}" y="${H - 6}" font-size="11" fill="var(--muted)" text-anchor="${k === 0 ? "start" : k === l.length - 1 ? "end" : "middle"}">${dd}.${mo}.${yr.slice(2)}</text>`;
+  });
+  for (const {r, m} of S) g += `<path fill="none" stroke="${colorOf(r)}" stroke-width="2" stroke-linejoin="round"${r.sim ? ' stroke-dasharray="5 4"' : ""} d="${
+    r.points.map((p, k) => `${k ? "L" : "M"}${x(days.indexOf(p[0])).toFixed(1)},${y(m.get(p[0])).toFixed(1)}`).join("")}"/>`;
+  box.innerHTML = `<div class="legend">${PLOT.map(r => `<span>${key(r)}${esc(r.label)}</span>`).join("")}</div>
+    <svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" tabindex="0" aria-label="תשואה מצטברת של כל חשבון. אותם נתונים בטבלה למטה.">${g}<line id="cross" y1="${PT}" y2="${H - PB}" stroke="var(--muted)" visibility="hidden"/></svg><div class="tip" id="tip" hidden></div>`;
+  const svg = box.querySelector("svg"), tip = $("tip"), cross = $("cross"); let at = days.length - 1;
+  const show = i => {
+    at = Math.max(0, Math.min(days.length - 1, i)); const X = x(at);
+    cross.setAttribute("x1", X); cross.setAttribute("x2", X); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<div class="sm">${n(nice(days[at]))}</div>` + S.map(({r, m}) => {
+      let j = at; while (j >= 0 && !m.has(days[j])) j--;                      // יום בלי נתון: הערך האחרון שלפניו
+      return j < 0 ? "" : `<div>${key(r)}<b>${n(pct(m.get(days[j])))}</b> ${esc(r.label)}</div>`; }).join("");
+    tip.hidden = false;
+    const w = tip.offsetWidth, px = X + 14; tip.style.left = Math.max(4, Math.min(box.clientWidth - w - 4, px + 12 + w > box.clientWidth ? px - w - 12 : px + 12)) + "px";
+  };
+  const hide = () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); };
+  const move = e => { const q = svg.getBoundingClientRect(); show(Math.round(((e.clientX - q.left) * W / q.width - PL) / (W - PL - PR) * (days.length - 1))); };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move);
+  svg.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
+  svg.addEventListener("focus", () => show(at)); svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", e => { const d = {ArrowLeft:-1, ArrowRight:1}[e.key]; if (d) { e.preventDefault(); show(at + d); } });
+}
+let RT; addEventListener("resize", () => { clearTimeout(RT); RT = setTimeout(() => { if (CMP && PLOT.length) plot(); }, 150); });
 async function devices(){
   try {
     const r = await fetch("/api/devices", {cache:"no-store"}), d = await r.json();
@@ -347,6 +461,7 @@ function tick(){
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); else clearTimeout(TIMER); });
 setInterval(tick, 1000);
+mode();
 load();
 </script>
 </body>

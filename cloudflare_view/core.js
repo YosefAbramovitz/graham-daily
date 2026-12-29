@@ -21,6 +21,12 @@ export function parseEnv(text) {
   }
   return out;
 }
+// המפתחות יכולים להיות משתנים נפרדים ב-Cloudflare, או כולם יחד בסוד APP_ENV
+export function envConfig(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (/^(ALPACA|TELEGRAM)_/.test(k) && typeof v === "string") out[k] = v.trim();
+  return { ...out, ...parseEnv(env.APP_ENV) };
+}
 export function accounts(cfg) {
   return ACCOUNTS.filter(([, , p]) => cfg[p + "_KEY_ID"] && cfg[p + "_SECRET_KEY"])
     .map(([id, label, p]) => ({ id, label, key: cfg[p + "_KEY_ID"], secret: cfg[p + "_SECRET_KEY"] }));
@@ -190,6 +196,74 @@ export async function view(deps, accts, want) {
     orders: (all || []).filter(o => o.status !== "canceled" && (day(o.submitted_at) || "") >= since).slice(0, 100).map(row) };
 }
 
+// ---------- השוואת חשבונות (זהה ל-api_compare ב-app.py ול-spy_sim.py) ----------
+const FUND_CASH = 1000;
+// להשאיר זהה ל-spy_sim.FUNDS. SPY ראשונה: רק היא נכנסת לגרף לצד החשבונות
+export const FUNDS = [
+  ["SPY", "S&P 500", "SPDR S&P 500"],
+  ["SMH", "שבבים", "VanEck Semiconductor"],
+  ["GDX", "מכרות זהב", "VanEck Gold Miners"],
+  ["XLK", "טכנולוגיה", "Technology Select Sector SPDR"],
+  ["COPX", "מכרות נחושת", "Global X Copper Miners"],
+  ["XLE", "אנרגיה", "Energy Select Sector SPDR"],
+  ["SLV", "כסף", "iShares Silver Trust"],
+  ["GLD", "זהב", "SPDR Gold Shares"],
+  ["AIQ", "בינה מלאכותית", "Global X Artificial Intelligence & Technology"],
+  ["PPA", "ביטחוניות", "Invesco Aerospace & Defense"],
+  ["CIBR", "סייבר", "First Trust NASDAQ Cybersecurity"]];
+function maxDrawdown(values) {
+  let peak = 0, mdd = 0;
+  for (const v of values) { peak = Math.max(peak, v); if (peak) mdd = Math.min(mdd, v / peak - 1); }
+  return mdd;
+}
+export function accountRow(a, acct, hist, closed, pos) {
+  const eq = ((hist && hist.equity) || []).filter(Boolean), all = (hist && hist.timestamp) || [];
+  const ts = eq.length ? all.slice(-eq.length) : [];
+  const points = [];
+  for (let i = 0; i < Math.min(ts.length, eq.length); i++) if (eq[i] > 0) points.push([fromMs(ts[i] * 1000), round(Number(eq[i]), 2)]);
+  const equity = num(acct.equity) || 0, start = points.length ? points[0][1] : equity;
+  const fills = Array.isArray(closed) ? closed.filter(o => o.filled_at) : null;
+  return { id: a.id, label: a.label, equity, cash: num(acct.cash), ret: start ? equity / start - 1 : null,
+    maxdd: maxDrawdown([...points.map(p => p[1]), equity]), positions: Array.isArray(pos) ? pos.length : null,
+    buys: fills && fills.filter(o => o.side === "buy").length, sells: fills && fills.filter(o => o.side === "sell").length,
+    since: points.length ? points[0][0] : null, points, history_ok: !!hist };
+}
+export function fundRow([sym, name, fund], bars, since, live) {
+  const row = { id: sym, label: name, symbol: sym, fund, sim: true };
+  const pts = (bars || []).map(b => [String(b.t).slice(0, 10), Number(b.c)]).filter(p => p[0] >= since && p[1] > 0);
+  if (!pts.length) return { ...row, error: `אין נתונים ל-${sym}` };
+  const shares = FUND_CASH / pts[0][1], points = pts.map(p => [p[0], round(shares * p[1], 2)]);
+  const equity = shares * (live > 0 ? live : pts[pts.length - 1][1]);
+  return { ...row, equity: round(equity, 2), ret: equity / FUND_CASH - 1, maxdd: maxDrawdown([...points.map(p => p[1]), equity]),
+    since: pts[0][0], points: sym === "SPY" ? points : [] };
+}
+// חשבון אחד בכל בקשה: מגבלת העיבוד בתוכנית החינמית היא לבקשה, ותקלה בחשבון אחד לא מפילה את האחרים
+export async function compareAccount(deps, a) {
+  const get = p => alpaca(deps, a, PAPER + p);
+  const [acct, hist, closed, pos] = await Promise.all([get("/v2/account"), soft(get("/v2/account/portfolio/history?period=1A&timeframe=1D")),
+    soft(get("/v2/orders?status=closed&limit=500&direction=desc")), soft(get("/v2/positions"))]);
+  if (acct.status === "ACCOUNT_CLOSED") throw new Error("החשבון הזה סגור באלפקה. צריך לעדכן את המפתחות.");
+  return accountRow(a, acct, hist, closed, pos);
+}
+export async function compareFunds(deps, a, since) {
+  const symbols = FUNDS.map(f => f[0]).join(",");
+  const load = async feed => {
+    const bars = {}; let token = "";
+    for (let i = 0; i < 5; i++) {
+      const q = new URLSearchParams({ symbols, timeframe: "1Day", start: since, adjustment: "all", feed, limit: "10000" });
+      if (feed === "sip") q.set("end", new Date(deps.now() - 16 * 6e4).toISOString());   // בלי מנוי, SIP חסום ל-15 הדקות האחרונות
+      if (token) q.set("page_token", token);
+      const r = await alpaca(deps, a, `${DATA}/v2/stocks/bars?${q}`);
+      for (const [s, b] of Object.entries(r.bars || {})) (bars[s] = bars[s] || []).push(...b);
+      if (!(token = r.next_page_token)) return bars;
+    }
+    throw new Error("יותר מדי נתונים מאלפקה");
+  };
+  const [bars, live] = await Promise.all([load("sip").catch(() => load("iex")),
+    soft(alpaca(deps, a, `${DATA}/v2/stocks/trades/latest?symbols=${encodeURIComponent(symbols)}`))]);
+  return FUNDS.map(f => fundRow(f, bars[f[0]], since, num(live && live.trades && live.trades[f[0]] && live.trades[f[0]].p)));
+}
+
 // ---------- כניסה ומכשירים ----------
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 export const sha = async s => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -200,7 +274,8 @@ function deviceName(ua) {
   const br = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung" : /Firefox/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
   return (os + " " + br).trim();
 }
-const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+// same-origin ולא no-referrer: עם no-referrer הדפדפן שולח "Origin: null" בטופס, ובדיקת ה-origin חוסמת גם את הדף שלנו
+const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
   "Strict-Transport-Security": "max-age=31536000", "X-Robots-Tag": "noindex" };
 const json = (status, body) => ({ status, headers: { ...BASE, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const html = (status, body, nonce) => ({ status, body, headers: { ...BASE, "Content-Type": "text/html; charset=utf-8",
@@ -264,6 +339,18 @@ export async function handle(req, deps, page) {
     const accts = accounts(cfg);
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
     try { return json(200, await view(deps, accts, q.get("acct"))); } catch (e) { return json(502, { error: e.message }); }
+  }
+  if (req.path === "/api/compare" && !post) {
+    const accts = accounts(cfg), id = q.get("acct"), since = q.get("since");
+    if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
+    try {
+      if (since !== null) {
+        if (day(since) !== since || !Number.isFinite(toMs(since)) || since < addDays(israelToday(now), -400)) return json(400, { error: "since" });
+        return json(200, { rows: await compareFunds(deps, accts[0], since) });
+      }
+      const a = accts.find(x => x.id === id);
+      return a ? json(200, await compareAccount(deps, a)) : json(404, { error: "לא נמצא" });
+    } catch (e) { return json(502, { error: e.message }); }
   }
   if (req.path === "/api/devices" && !post) {
     const { results } = await db.prepare("SELECT id, name, first_seen, last_seen FROM devices ORDER BY last_seen DESC").all();
