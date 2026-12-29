@@ -1,6 +1,6 @@
 // הבוט בענן. טלגרם שולח לכאן כל הודעה (webhook), ולכן הבוט עונה גם כשהמחשב כבוי.
 // ‏/link ו-/summary מטופלות כאן. כל מה שנוגע להוראות עובר בתור למחשב (tg_loop ב-app.py), שרק הוא שולח אותן.
-import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, saveLink, sha, verifySigned } from "./core.js";
+import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, ratingsFile, saveLink, sha, swingScan, verifySigned, view, watchRows, REPO_RAW, lastClosed } from "./core.js";
 
 const ONLINE_MS = 45e3, WAIT_STEPS = 10, WAIT_MS = 2000, POLL_STEPS = 20, POLL_MS = 1000;
 const LAPTOP = ["/plan", "/swing", "/graham", "/momentum", "/ratings"];
@@ -67,6 +67,7 @@ async function onUpdate(deps, u) {
     .bind(u.update_id, queue ? JSON.stringify(u) : "", deps.now(), queue ? 0 : 1).run();
   if (!r.meta.changes) return;
   if (queue) return waitForLaptop(deps, u);
+  if (cmd === "/ratings") return say(deps, await ratingsText(deps).catch(e => `הדירוגים לא נבדקו: ${e.message}`));
   if (cq || LAPTOP.includes(cmd)) return tellOffline(deps, u);
   if (cmd === "/link") return cloudLink(deps);
   if (cmd === "/summary") {
@@ -75,6 +76,87 @@ async function onUpdate(deps, u) {
     return;
   }
   await say(deps, HELP);
+}
+
+// ---------- דירוגי אנליסטים כשהמחשב כבוי: מידע בלבד, בלי כפתורים ----------
+const alp = s => String(s).toUpperCase().replace("-", ".");
+// זהה ל-describe ב-ratings.py
+const describe = ev => [...ev].sort((a, b) => a.day < b.day ? 1 : a.day > b.day ? -1 : 0).map(e => {
+  const grade = e.from && e.from !== e.to ? `${e.from} → ${e.to}` : e.to;
+  return `• ${e.kind === "down" ? "הורדה" : e.action === "init" ? "תחילת סיקור" : "העלאה"}: ${e.firm}: ${ltr(grade)}${e.target ? `, יעד $${Math.round(e.target).toLocaleString("en-US")}` : ""} (${e.day})`;
+}).join("\n");
+const fresh = (f, now) => f && f.events && now - Date.parse(f.at) < 4 * 864e5;
+async function ratingsText(deps) {
+  const accts = accounts(deps.cfg).filter(a => a.id !== "book"), soft = p => p.catch(() => null);
+  const [f, scan, csv, ...pos] = await Promise.all([ratingsFile(deps), swingScan(deps),
+    soft(deps.fetch(REPO_RAW + "tech_results.csv", { signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.text() : "")),
+    ...accts.map(a => soft(alpacaGet(deps, a, "/v2/positions")))]);
+  if (!fresh(f, deps.now())) throw new Error("אין בדיקה עדכנית ב-GitHub");
+  const cand = { swing: scan && scan.as_of >= lastClosed(deps.now()) ? scan.rows.map(r => r.ticker) : [], graham: watchRows(csv).filter(r => r.signal_kind !== "פסילה").map(r => r.ticker),
+    momentum: (scan && scan.momentum && scan.momentum.tickers) || [] };
+  const out = [], problems = [];
+  accts.forEach((a, i) => {
+    if (!Array.isArray(pos[i])) { problems.push(`${a.label}: לא הצלחתי לקרוא את הפוזיציות.`); return; }
+    const held = new Set(pos[i].map(p => alp(p.symbol)));
+    for (const s of [...held].sort()) if ((f.events[s] || []).some(e => e.kind === "down")) out.push(`${a.label} · ${s} (מוחזקת)\n${describe(f.events[s])}`);
+    for (const s of [...new Set((cand[a.id] || []).map(alp))].sort())
+      if (!held.has(s) && (f.events[s] || []).length && f.events[s].every(e => e.kind === "up")) out.push(`${a.label} · ${s} (מועמדת)\n${describe(f.events[s])}`);
+  });
+  return [`דירוגי אנליסטים (Yahoo Finance), מאז ${f.since}: ${out.length ? "" : "אין שינויים במניות שלך ובמועמדות."}`, ...out, ...problems,
+    "המחשב כבוי, ולכן זה מידע בלבד, בלי כפתורי אישור. לא ייעוץ השקעות."].join("\n\n").slice(0, 4000);
+}
+
+// ---------- התראות על הפוזיציות, פעם ביום אחרי הפתיחה ----------
+// [מזהה, כל כמה ימים לחזור, טקסט]
+export function alertItems(a, v, online) {
+  const out = [];
+  if (a.id === "momentum" || a.id === "book") return out;          // אין להן פקודת יציאה קבועה ולא מועד
+  for (const r of v.rows) {
+    const t = r.ticker, d = r.deadline_days, left = r.exit_days_left, add = (id, every, text) => out.push([`${t}:${id}`, every, `${t}: ${text}`]);
+    if (r.exit_state === "none") add("none", r.swing ? 1 : 7, r.swing ? "אין סטופ פעיל באלפקה." : "אין פקודת יציאה פעילה באלפקה.");
+    if (r.exit_state === "expiring") add(left <= 3 ? "exp3" : "exp14", 14, left <= 0 ? "פקודת היציאה פוקעת היום." : `פקודת היציאה פוקעת בעוד ${left} ימים.`);
+    if (r.swing) {
+      if (d <= 0) { if (!online) add("due", 1, d === 0 ? "היום יום היציאה לפי כלל הסווינג." : `חלף מועד היציאה של הסווינג (${nice(r.deadline)}).`); }   // כשהמחשב דולק הוא שולח את זה עם כפתור מכירה
+      else if (d <= 4) add("soon", 14, `מועד היציאה של הסווינג מתקרב: ${nice(r.deadline)}.`);
+      continue;
+    }
+    if (r.gain >= 0.5) add("target", 7, "הרווח עבר את יעד ה-50% של גראהם.");
+    if (d === null) continue;
+    if (d < 0) add("due", 7, `חלפה שנה מהקנייה, מועד המכירה לפי הכלל (${nice(r.deadline)}).`);
+    else if (d <= 30) add(d <= 7 ? "due7" : "due30", 30, `מועד המכירה לפי הכלל מתקרב: ${nice(r.deadline)}.`);
+  }
+  return out;
+}
+const daysAgo = (d, n) => new Date(Date.parse(d + "T00:00:00Z") - n * 864e5).toISOString().slice(0, 10);
+// חשבון אחד בכל הפעלה, בגלל מגבלת העיבוד. last: הניסיון האחרון להיום, ואז גם תקלה מדווחת
+export async function alertTick(deps, index, last) {
+  const a = accounts(deps.cfg)[index];
+  if (!a) return "no account";
+  const c = await marketClock(deps);
+  if (!c.open) return "closed";
+  const done = `alerts:${a.id}`, get = k => deps.db.prepare("SELECT value FROM state WHERE key = ?").bind(k).first();
+  const put = (k, v) => deps.db.prepare("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v).run();
+  if (((await get(done)) || {}).value === c.day) return "sent before";
+  let v;
+  try { v = await view(deps, [a], a.id); if (!v.orders_ok || !v.history_ok) throw new Error("הפקודות לא נטענו"); }
+  catch (e) { if (last) { await say(deps, `🔔 ${a.label}: לא הצלחתי לבדוק התראות היום (${e.message}).`); await put(done, c.day); } return "failed"; }
+  const on = await online(deps), items = [];
+  const { results } = await deps.db.prepare("SELECT key, value FROM state WHERE key LIKE ?").bind(`alert:${a.id}:%`).all();
+  const seen = Object.fromEntries(results.map(r => [r.key, r.value]));
+  const all = alertItems(a, v, on);
+  if (!on) {                                                       // כשהמחשב דולק הוא בודק דירוגים בעצמו, עם כפתורים
+    const f = await ratingsFile(deps);
+    if (fresh(f, deps.now())) for (const r of v.rows) {
+      const ev = (f.events[alp(r.ticker)] || []).filter(e => e.kind === "down");
+      if (ev.length) all.push([`${r.ticker}:rating:${ev.map(e => e.day).sort().pop()}`, 30, `${r.ticker}: הורדת דירוג\n${describe(ev)}`]);
+    }
+  }
+  for (const [id, every, text] of all) { const k = `alert:${a.id}:${id}`; if (!seen[k] || seen[k] <= daysAgo(c.day, every)) items.push([k, text]); }
+  if (items.length && !await say(deps, `🔔 התראות · ${a.label}\n\n${items.map(x => x[1]).join("\n")}\n\nתזכורת לפי הכללים שלך, לא ייעוץ השקעות.`.slice(0, 4000))) return "send failed";
+  await put(done, c.day);
+  for (const [k] of items) await put(k, c.day);
+  await deps.db.prepare("DELETE FROM state WHERE key LIKE 'alert:%' AND value < ?").bind(daysAgo(c.day, 40)).run();
+  return `sent ${items.length}`;
 }
 
 // המחשב: {at, sig} ממתין לפקודות עד 20 שניות. {at, sig, accept:[...]} לוקח אותן לטיפול, כל אחת פעם אחת

@@ -113,8 +113,8 @@ dialog .acts{display:flex; gap:8px; margin-top:14px}
 .plot{position:relative; padding:12px 14px} .plot svg{display:block; width:100%; direction:ltr; touch-action:pan-y}
 .tip{position:absolute; top:44px; pointer-events:none; background:var(--paper); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow); padding:7px 10px; font-size:12px; white-space:nowrap}
 .nm{max-width:44vw; direction:ltr; text-align:right; overflow:hidden; text-overflow:ellipsis}
-#wl-t td,#wl-t th{padding-inline:8px}
-#wl-t .pill{display:inline-block; padding:2px 8px; font-size:11px}
+#wl-t td,#wl-t th,#sw-t td,#sw-t th{padding-inline:8px}
+#wl-t .pill,#sw-t .pill{display:inline-block; padding:2px 8px; font-size:11px}
 .btn[aria-pressed=true]{border-color:var(--accent); color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent)}
 details{margin-top:26px} summary{cursor:pointer; font-weight:600; font-size:16px}
 footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
@@ -151,6 +151,14 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
     <div class="foot" id="wl-f" style="margin:0 0 12px"></div>
     <div id="wl-t"><div class="empty">טוען…</div></div>
     <p class="sm">השינוי ליד המחיר הוא מאז הסריקה. "זולה" היא דירוג לפי תשואת הרווח התפעולי, ו-15 הזולות מסומנות: זה סדר קנייה, לא סימן איכות. "לא בתוכנית" = מומנטום שנתי לא חיובי, ולכן תוכנית גראהם לא קונה אותה. זה כלי סינון, לא המלצה לקנות או למכור.</p>
+  </div>
+
+  <div id="sw" hidden>
+    <p class="sm" style="font-size:13px">מניות מה-S&amp;P 1500 שירדו לזמן קצר בתוך מגמה עולה (RSI מתחת ל-35). <span id="sw-asof"></span></p>
+    <div id="sw-err"></div>
+    <div class="foot" id="sw-f" style="margin:0 0 12px"></div>
+    <div id="sw-t"><div class="empty">טוען…</div></div>
+    <p class="sm">השינוי ליד המחיר הוא מאז הסגירה שבה חושב האות. "סטופ" הוא 4 ATR מתחת למחיר העכשווי, לפי הכלל. ציון 0 לא נקנה בתוכנית. בבדיקה לאחור (2021-2025) התיק לפי הכלל הניב <bdi dir="ltr">11.2%</bdi> בשנה מול <bdi dir="ltr">14.7%</bdi> ב-SPY, והבדיקה סובלת מהטיית שורדים, כלומר התוצאה האמיתית כנראה נמוכה יותר. זה כלי סינון, לא המלצה לקנות או למכור. את ההוראות שולחים רק ממסך המסחר.</p>
   </div>
 
   <div id="main">
@@ -287,26 +295,31 @@ function ordersTable(rows){
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
 let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
 let WL = !CMP && localStorage.getItem("wl") === "1", WL_AT = 0, WL_BUSY = false, WROWS = [], WKIND = "";
+let SW = !CMP && !WL && localStorage.getItem("sw") === "1", SW_AT = 0, SW_BUSY = false, SROWS = null, SQ = "";
 function tabs(d){
   ACCTS = d.accounts;
-  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && !WL && a.id === d.acct}">${esc(a.label)}
+  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && !WL && !SW && a.id === d.acct}">${esc(a.label)}
     <small>${n(usd(a.equity, 0))} · <span class="${dir(a.day_pl)}">${n(sgnUsd(a.day_pl))}</span> היום</small></button>`).join("")
     + `<button class="tab" data-cmp="1" aria-pressed="${CMP}">השוואת חשבונות<small>תשואה, ירידות וקרנות סל</small></button>`
-    + `<button class="tab" data-wl="1" aria-pressed="${WL}">רשימת מעקב<small>מועמדות גראהם</small></button>`;
+    + `<button class="tab" data-wl="1" aria-pressed="${WL}">רשימת מעקב<small>מועמדות גראהם</small></button>`
+    + `<button class="tab" data-sw="1" aria-pressed="${SW}">אותות סווינג<small>אחרי הסגירה האחרונה</small></button>`;
   if (CMP) compare();
   if (WL) watch();
+  if (SW) signals();
 }
 $("tabs").addEventListener("click", e => {
   const b = e.target.closest(".tab"); if (!b) return;
+  SW = !!b.dataset.sw; localStorage.setItem("sw", SW ? "1" : "");
   WL = !!b.dataset.wl; localStorage.setItem("wl", WL ? "1" : "");
   CMP = !!b.dataset.cmp; localStorage.setItem("cmp", CMP ? "1" : ""); mode();
   document.querySelectorAll(".tab").forEach(t => t.setAttribute("aria-pressed", t === b));
   if (CMP) { compare(); return; }
   if (WL) { watch(); return; }
+  if (SW) { signals(); return; }
   ACCT = b.dataset.a; localStorage.setItem("acct", ACCT); LAST = {};
   BUSY = false; load();
 });
-$("now").addEventListener("click", () => { CMP_AT = WL_AT = 0; load(); });
+$("now").addEventListener("click", () => { CMP_AT = WL_AT = SW_AT = 0; load(); });
 
 // ---------- רשימת מעקב ----------
 async function watch(){
@@ -339,12 +352,44 @@ function drawWatch(){
 }
 $("wl-f").addEventListener("click", e => { const b = e.target.closest("[data-k]"); if (b) { WKIND = b.dataset.k; drawWatch(); } });
 
+// ---------- אותות סווינג ----------
+async function signals(){
+  if (SW_BUSY || Date.now() - SW_AT < (OPEN ? 60000 : 300000)) return;
+  SW_BUSY = true;
+  try {
+    const r = await fetch("/api/swing", {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
+    if (r.status === 401) { location.reload(); return; }
+    if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+    SROWS = d.rows; SW_AT = Date.now();
+    $("sw-asof").innerHTML = `האותות מסגירת ${n(esc(d.as_of))}, מתוך ${d.priced} מניות שנבדקו.`;
+    $("sw-err").innerHTML = (d.market_ok === false ? `<div class="err">SPY מתחת לממוצע 200 ימים. לפי הכלל אין כניסות חדשות.</div>` : "")
+      + (d.stale ? `<div class="err">הסריקה של יום המסחר האחרון עוד לא הגיעה. אלה אותות ישנים יותר.</div>` : "")
+      + (d.quotes_ok ? "" : `<div class="err">מחירים חיים לא נטענו. מוצג מחיר הסגירה.</div>`);
+    drawSignals();
+  } catch (e) { $("sw-err").innerHTML = `<div class="err">${esc(e.message)}</div>`; if (!SROWS) $("sw-t").innerHTML = ""; }
+  finally { SW_BUSY = false; }
+}
+function drawSignals(){
+  const qs = ["", ...[3, 2, 1, 0].filter(k => SROWS.some(r => r.quality === k)).map(String)];
+  if (!qs.includes(SQ)) SQ = "";
+  $("sw-f").innerHTML = SROWS.length ? qs.map(k => `<button class="btn" data-q="${k}" aria-pressed="${k === SQ}">${k ? "ציון " + k : "הכול"} ${SROWS.filter(r => !k || r.quality === +k).length}</button>`).join("") : "";
+  $("sw-t").innerHTML = !SROWS.length ? `<div class="empty">אין אותות.</div>` : `<div class="card"><table><thead><tr><th>מניה</th><th class="num">מחיר</th><th class="num">סטופ</th><th class="num">RSI</th><th class="num">ציון</th></tr></thead><tbody>${
+    SROWS.filter(r => !SQ || r.quality === +SQ).map(r => {
+      const px = r.last || r.close, chg = r.last && r.close ? r.last / r.close - 1 : null;
+      return `<tr><td><b>${esc(r.ticker)}</b><div class="sm nm">${n(esc(r.sector || ""))}</div>${r.alone ? `<span class="pill warn">ירדה לבד, הענף עלה</span>` : ""}</td>
+        <td class="num">${usd(px)}<div class="sm ${dir(chg)}">${chg == null ? "" : pct(chg)}</div></td>
+        <td class="num">${usd(px - r.stop_dist)}<div class="sm">${pct(-r.stop_dist / px)}</div></td>
+        <td class="num">${r.rsi == null ? "—" : r.rsi.toFixed(0)}</td>
+        <td class="num"><span class="pill ${r.quality === 3 ? "ok" : r.quality === 0 ? "no" : ""}">${r.quality}/3</span></td></tr>`; }).join("")}</tbody></table></div>`;
+}
+$("sw-f").addEventListener("click", e => { const b = e.target.closest("[data-q]"); if (b) { SQ = b.dataset.q; drawSignals(); } });
+
 // ---------- השוואת חשבונות ----------
 const COLOR = {swing:"var(--c-swing)", graham:"var(--c-graham)", momentum:"var(--c-momentum)", book:"var(--c-book)"};
 const colorOf = r => r.sim ? "var(--muted)" : COLOR[r.id] || "var(--accent)";
 const key = r => `<span class="k${r.sim ? " dash" : ""}" style="background:${colorOf(r)}"></span>`;
 const nice = d => d ? d.split("-").reverse().join(".") : "—";
-function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("main").hidden = CMP || WL; }
+function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("sw").hidden = !SW; $("main").hidden = CMP || WL || SW; }
 async function part(q){
   const r = await fetch("/api/compare?" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
   if (r.status === 401) location.reload();

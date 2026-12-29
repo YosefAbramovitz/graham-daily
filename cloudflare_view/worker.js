@@ -1,5 +1,5 @@
 import { handle, envConfig } from "./core.js";
-import { handleBot, summaryTick } from "./bot.js";
+import { alertTick, handleBot, summaryTick } from "./bot.js";
 import PAGE from "./page.html";
 
 const makeDeps = (env, ctx) => ({ db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
@@ -21,6 +21,8 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    try { console.log("summary:", await summaryTick(makeDeps(env, ctx))); } catch (e) { console.error("summary", e && e.name); }
+    const deps = makeDeps(env, ctx), t = new Date(event.scheduledTime), evening = t.getUTCHours() >= 20;
+    try { console.log(evening ? "summary:" : "alerts:", await (evening ? summaryTick(deps) : alertTick(deps, (t.getUTCMinutes() - 40) / 5, t.getUTCHours() >= 15))); }
+    catch (e) { console.error(evening ? "summary" : "alerts", e && e.name); }
   },
 };

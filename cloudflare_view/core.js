@@ -5,7 +5,7 @@ export const COOKIE = "gd_device";
 const PAPER = "https://paper-api.alpaca.markets";
 const DATA = "https://data.alpaca.markets";
 const POSITIONS_CSV = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/positions.csv";
-const REPO_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/";
+export const REPO_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/";
 const TECH_COMMITS = "https://api.github.com/repos/YosefAbramovitz/graham-daily/commits?path=tech_results.csv&per_page=1";
 const ACCOUNTS = [["swing", "סווינג", "ALPACA_SWING"], ["graham", "גראהם", "ALPACA_GRAHAM"],
   ["momentum", "מומנטום", "ALPACA_MOMENTUM"], ["book", "ספר (ניסוי)", "ALPACA_BOOK"]];
@@ -307,6 +307,25 @@ export async function watchlist(deps, a) {
   return { rows, as_of, stale: !as_of || deps.now() - Date.parse(as_of) > LIST_STALE_DAYS * 864e5, quotes_ok: !!q };
 }
 
+// ---------- אותות סווינג ודירוגי אנליסטים (swing_scan.py, רץ ב-GitHub Actions) ----------
+const repoJson = (deps, name) => deps.fetch(REPO_RAW + name, { cf: { cacheTtl: 300 }, signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.json() : null);
+export const swingScan = deps => soft(repoJson(deps, "swing_scan.json"));
+export const ratingsFile = deps => soft(repoJson(deps, "ratings_recent.json"));
+// יום המסחר האחרון שנסגר. שלוש שעות חסד: הסריקה מתחילה אחרי הסגירה ו-GitHub מאחר
+export function lastClosed(now) {
+  const ny = new Date(now - 7 * 36e5).toISOString(); let d = ny.slice(0, 10);
+  if (!isTrading(d) || ny.slice(11, 16) < "16:15") do d = addDays(d, -1); while (!isTrading(d));
+  return d;
+}
+export async function swingSignals(deps, a) {
+  const s = await swingScan(deps);
+  if (!s || !Array.isArray(s.rows)) throw new Error("סריקת הסווינג לא נטענה מ-GitHub");
+  const rows = s.rows.map(r => ({ ticker: r.ticker, close: r.close, rsi: r.rsi, quality: r.quality, mom: r.mom, stop_dist: r.stop_dist, sector: r.sector, alone: r.alone }));
+  const q = rows.length ? await soft(alpaca(deps, a, `${DATA}/v2/stocks/trades/latest?symbols=${encodeURIComponent(rows.map(r => r.ticker.replace("-", ".")).join(","))}`)) : {};
+  for (const r of rows) r.last = num(q && q.trades && q.trades[r.ticker.replace("-", ".")] && q.trades[r.ticker.replace("-", ".")].p);
+  return { rows, as_of: s.as_of, at: s.at, market_ok: s.market_ok, priced: s.priced, universe: s.universe, stale: !(s.as_of >= lastClosed(deps.now())), quotes_ok: !!q };
+}
+
 // ---------- כניסה ומכשירים ----------
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 export const sha = async s => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -416,6 +435,11 @@ export async function handle(req, deps, page) {
     const accts = accounts(cfg);
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
     try { return json(200, await watchlist(deps, accts[0])); } catch (e) { return json(502, { error: e.message }); }
+  }
+  if (req.path === "/api/swing" && !post) {
+    const accts = accounts(cfg);
+    if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
+    try { return json(200, await swingSignals(deps, accts[0])); } catch (e) { return json(502, { error: e.message }); }
   }
   if (req.path === "/api/devices" && !post) {
     const { results } = await db.prepare("SELECT id, name, first_seen, last_seen FROM devices ORDER BY last_seen DESC").all();
