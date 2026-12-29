@@ -1,6 +1,6 @@
 // הבוט בענן. טלגרם שולח לכאן כל הודעה (webhook), ולכן הבוט עונה גם כשהמחשב כבוי.
 // ‏/link ו-/summary מטופלות כאן. כל מה שנוגע להוראות עובר בתור למחשב (tg_loop ב-app.py), שרק הוא שולח אותן.
-import { HOST, FUNDS, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, israelToday, isWeekday, num, saveLink, sha, verifySigned } from "./core.js";
+import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, saveLink, sha, verifySigned } from "./core.js";
 
 const ONLINE_MS = 45e3, WAIT_STEPS = 10, WAIT_MS = 2000, POLL_STEPS = 20, POLL_MS = 1000;
 const LAPTOP = ["/plan", "/swing", "/graham", "/momentum", "/ratings"];
