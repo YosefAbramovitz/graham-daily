@@ -78,6 +78,7 @@ import io
 import ipaddress
 import json
 import os
+import queue
 import re
 import secrets
 import socket
@@ -3295,8 +3296,8 @@ def day_summary(day: str) -> str:
 
 
 def summary_tick() -> None:
-    """פעם ביום מסחר, אחרי 16:10 בניו יורק, כשהשוק סגור."""
-    if not accounts_available():
+    """פעם ביום מסחר, אחרי 16:10 בניו יורק, כשהשוק סגור. כשהבוט בענן, הענן שולח אותו."""
+    if cloud_bot() or not accounts_available():
         return
     ok, clock = api("GET", f"{base()}/v2/clock")
     if not ok or clock.get("is_open"):
@@ -3386,8 +3387,91 @@ def tg_handle_message(msg: dict) -> None:
     tg_offer(kinds)
 
 
+# הבוט בענן (cloudflare_view/bot.js): טלגרם שולח כל הודעה ל-Cloudflare, ולכן הבוט עונה גם
+# כשהמחשב כבוי. /link ו-/summary מטופלות שם כשצריך, וכל מה שנוגע להוראות מחכה כאן בתור.
+# TG_CLOUD=0 ב-.env מחזיר את הבוט למחשב.
+_cloud = {"pause": 5}
+
+
+def cloud_bot() -> bool:
+    return os.environ.get("TG_CLOUD", "1").strip() != "0"
+
+
+def _webhook_secret(bot: str) -> str:
+    """הסוד שטלגרם מצרף לכל הודעה. נגזר מהטוקן, כך ששני הצדדים מחשבים אותו לבד."""
+    return hashlib.sha256(f"gd-webhook|{bot}".encode()).hexdigest()
+
+
+def _cloud_call(timeout: float = 40, **body) -> Optional[dict]:
+    """בקשה חתומה לתור של הבוט. None אם נכשלה."""
+    bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    at = int(time.time() * 1000)
+    sig = hmac.new(bot.encode(), f"gd-bot-poll|{at}".encode(), hashlib.sha256).hexdigest()
+    try:
+        r = requests.post(f"{VIEW_URL}?t=bot", json={"at": at, "sig": sig, **body},
+                          timeout=timeout, allow_redirects=False)
+        j = r.json() if r.status_code == 200 else None
+        if isinstance(j, dict) and j.get("ok"):
+            return j
+        # 401/429: חתימה או שעון שגויים. הפסקה ארוכה, כדי לא להגיע לחסימת ניחושים
+        _cloud["pause"] = 200 if r.status_code in (401, 429) else 5
+        print(f"הבוט בענן: תשובה {r.status_code}", flush=True)
+    except (requests.RequestException, ValueError) as exc:
+        _cloud["pause"] = 5
+        print(f"הבוט בענן: אין חיבור ({type(exc).__name__})", flush=True)
+    return None
+
+
+def _cloud_connect() -> bool:
+    """מפנה את טלגרם לענן, רק אחרי שהענן ענה."""
+    if not _cloud_call(wait=False):
+        return False
+    bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    return bool(tg_call("setWebhook", url=VIEW_URL + "tg", secret_token=_webhook_secret(bot),
+                        allowed_updates=["message", "callback_query"], max_connections=5))
+
+
+def _cloud_take() -> list:
+    """ממתין לפקודות מהענן ומחזיר רק את אלה שהענן אישר שהן שלנו (כל אחת פעם אחת)."""
+    got = _cloud_call()
+    if got is None:
+        time.sleep(_cloud["pause"])
+        return []
+    ups = got.get("updates") or []
+    if not ups:
+        return []
+    ok = _cloud_call(accept=[u["update_id"] for u in ups]) or {}
+    mine = set(ok.get("accepted") or [])
+    return [u for u in ups if u["update_id"] in mine]
+
+
+def tg_cloud_loop() -> None:
+    while not _cloud_connect():
+        print("הבוט בענן: החיבור נכשל, מנסה שוב", flush=True)
+        time.sleep(max(_cloud["pause"], 15))
+    print("טלגרם: הבוט מחובר דרך הענן", flush=True)
+    jobs: queue.Queue = queue.Queue()
+
+    def work() -> None:      # בנפרד מההאזנה, כדי שפקודה ארוכה לא תיראה בענן כמו מחשב כבוי
+        while True:
+            _tg_dispatch(jobs.get())
+    threading.Thread(target=work, daemon=True).start()
+    while True:
+        try:
+            for u in _cloud_take():
+                jobs.put(u)
+        except Exception as exc:  # noqa: BLE001 - המאזין לא מת
+            print(f"הבוט בענן: שגיאה במאזין ({type(exc).__name__}: {exc})", flush=True)
+            time.sleep(5)
+
+
 def tg_loop() -> None:
-    """מאזין לכפתורים ולפקודות (long polling). רק מופע אחד של השרת צריך לרוץ."""
+    """מאזין לכפתורים ולפקודות: דרך הענן, או ישירות מטלגרם (long polling) עם TG_CLOUD=0.
+    רק מופע אחד של השרת צריך לרוץ."""
+    if cloud_bot():
+        tg_cloud_loop()
+        return
+    tg_call("deleteWebhook")
     # מדלגים על מה שנלחץ לפני שהשרת עלה: אחרי הפעלה מחדש אין תוכניות ממתינות
     old = tg_call("getUpdates", offset=-1, timeout=0) or []
     if old:
@@ -3413,17 +3497,21 @@ def _tg_poll_once() -> None:
             return
         for u in ups:
             _tg["offset"] = u["update_id"] + 1
-            try:
-                if "callback_query" in u:
-                    print(f"טלגרם: לחיצה {str(u['callback_query'].get('data', ''))[:3]}", flush=True)
-                    tg_handle_callback(u["callback_query"])
-                elif "message" in u:
-                    print(f"טלגרם: פקודה {str(u['message'].get('text', ''))[:20]}", flush=True)
-                    tg_handle_message(u["message"])
-            except Exception as exc:  # noqa: BLE001 - עדכון אחד שנכשל לא עוצר את המאזין
-                print(f"טלגרם: שגיאה בטיפול בעדכון ({type(exc).__name__}: {exc})", flush=True)
-                tg_call("sendMessage", chat_id=tg_chat(),
-                        text=f"שגיאה בטיפול בלחיצה/פקודה: {type(exc).__name__}: {exc}"[:500])
+            _tg_dispatch(u)
+
+
+def _tg_dispatch(u: dict) -> None:
+    try:
+        if "callback_query" in u:
+            print(f"טלגרם: לחיצה {str(u['callback_query'].get('data', ''))[:3]}", flush=True)
+            tg_handle_callback(u["callback_query"])
+        elif "message" in u:
+            print(f"טלגרם: פקודה {str(u['message'].get('text', ''))[:20]}", flush=True)
+            tg_handle_message(u["message"])
+    except Exception as exc:  # noqa: BLE001 - עדכון אחד שנכשל לא עוצר את המאזין
+        print(f"טלגרם: שגיאה בטיפול בעדכון ({type(exc).__name__}: {exc})", flush=True)
+        tg_call("sendMessage", chat_id=tg_chat(),
+                text=f"שגיאה בטיפול בלחיצה/פקודה: {type(exc).__name__}: {exc}"[:500])
 
 
 def link_message(link: Optional[str], head: str) -> str:
