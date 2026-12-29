@@ -314,7 +314,7 @@ async function watch(){
   WL_BUSY = true;
   try {
     const r = await fetch("/api/watchlist", {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
-    if (d.login) { location.href = "/?t="; return; }
+    if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
     WROWS = d.rows; WL_AT = Date.now();
     $("wl-asof").innerHTML = d.as_of ? `הסריקה האחרונה: ${n(esc(when(d.as_of)))}.` : "";
@@ -347,7 +347,7 @@ const nice = d => d ? d.split("-").reverse().join(".") : "—";
 function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("main").hidden = CMP || WL; }
 async function part(q){
   const r = await fetch("/api/compare?" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
-  if (d.login) location.href = "/?t=";
+  if (r.status === 401) location.reload();
   if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
   return d;
 }
@@ -484,7 +484,7 @@ async function load(){
     const r = await fetch("/api/view?acct=" + encodeURIComponent(ACCT), {cache:"no-store"});
     const d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
     if (seq !== SEQ) return;
-    if (d.login) { location.href = "/?t="; return; }
+    if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
     render(d); LAST_OK = Date.now(); $("err").innerHTML = "";
   } catch (e) {

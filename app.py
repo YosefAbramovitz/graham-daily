@@ -51,7 +51,8 @@ TELEGRAM_BOT_TOKEN (בוט שיוצרים ב-@BotFather) ו-TELEGRAM_CHAT_ID. א
 בהפעלה הראשונה ווינדוס עשוי לשאול אם לאפשר לפייתון גישה לרשת: לאשר לרשת
 פרטית בלבד.
 
-להחלפת הטוקן: /link בבוט, או הפעלה מחדש.
+להחלפת הטוקן: /link בבוט, או הפעלה מחדש. שניהם שולחים גם קישור חדש למסך הצפייה
+שב-Cloudflare (view_link), באותם כללים.
 
 מפתחות: קובץ ``.env`` בתיקייה הזאת, שתי שורות::
 
@@ -263,6 +264,31 @@ def fresh_link() -> str:
         if ip:
             LINK_BASE = f"https://{ip}:{LINK_PORT}/"
     return f"{LINK_BASE}?t={rotate_token()}"
+
+
+# מסך הצפייה ב-Cloudflare (cloudflare_view). /link שולח קישור גם אליו, באותם כללים.
+VIEW_URL = "https://view.graham-daily.trade/"
+
+
+def view_link() -> Optional[str]:
+    """קישור חדש למסך הצפייה, או None אם Cloudflare לא אישר (ואז הקודם נשאר בתוקף).
+    נשלח רק גיבוב, חתום בטוקן של הבוט - סוד שגם Cloudflare מכיר."""
+    load_env()
+    bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not bot:
+        return None
+    tok = secrets.token_urlsafe(24)
+    at, h = int(time.time() * 1000), _token_hash(tok)
+    sig = hmac.new(bot.encode(), f"gd-view-link|{at}|{h}".encode(), hashlib.sha256).hexdigest()
+    try:
+        r = requests.post(f"{VIEW_URL}?t=link", json={"hash": h, "at": at, "sig": sig},
+                          timeout=15, allow_redirects=False)
+        if r.status_code == 200 and r.json().get("ok"):
+            return f"{VIEW_URL}?t={tok}"
+        print(f"מסך הצפייה: הקישור לא נרשם ({r.status_code})", flush=True)
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        print(f"מסך הצפייה: הקישור לא נרשם ({type(exc).__name__})", flush=True)
+    return None
 
 
 def lan_ip() -> Optional[str]:
@@ -3328,7 +3354,7 @@ _bars_job = {"running": False}
 
 TG_HELP = ("פקודות: /plan - כל התוכניות לאישור; /swing, /graham - תוכנית אחת; "
            "/momentum - איזון חודשי; /ratings - בדיקת דירוגי אנליסטים; "
-           "/summary - סיכום היום; /link - קישור כניסה חדש למסך.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
+           "/summary - סיכום היום; /link - קישורי כניסה חדשים לשני המסכים.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
 
 
 def tg_handle_message(msg: dict) -> None:
@@ -3337,10 +3363,8 @@ def tg_handle_message(msg: dict) -> None:
         return
     cmd = str(msg.get("text") or "").strip().split("@")[0].lower()
     if cmd == "/link":
-        if not LINK_BASE:
-            tg_call("sendMessage", chat_id=chat, text="המסך לא רץ עם --lan או --public, אין קישור מהטלפון.")
-            return
-        tg_call("sendMessage", chat_id=chat, disable_web_page_preview=True, text=link_message(fresh_link()))
+        tg_call("sendMessage", chat_id=chat, disable_web_page_preview=True,
+                text=link_message(fresh_link() if LINK_BASE else None, "קישורי כניסה חדשים:"))
         return
     if cmd == "/summary":
         ok, clock = api("GET", f"{base()}/v2/clock")
@@ -3402,9 +3426,15 @@ def _tg_poll_once() -> None:
                         text=f"שגיאה בטיפול בלחיצה/פקודה: {type(exc).__name__}: {exc}"[:500])
 
 
-def link_message(link: str, head: str = "קישור כניסה חדש למסך המסחר:") -> str:
-    return (f"{head}\n{link}\n\nהקישור מאפשר לשלוח פקודות. אל תעביר אותו הלאה.\n"
-            "כל קישור קודם בטל: מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם זה.")
+def link_message(link: Optional[str], head: str) -> str:
+    """הודעה אחת עם קישור חדש לכל מסך. link=None: המסך הראשי לא נגיש מבחוץ."""
+    view = view_link()
+    main_part = link or "המסך לא רץ עם --lan או --public, אין קישור מהטלפון."
+    view_part = view or "לא הצלחתי ליצור קישור חדש. הקישור הקודם שלו עדיין תקף."
+    return (f"{head}\n\nמסך המסחר (מאפשר לשלוח פקודות):\n{main_part}\n\n"
+            f"מסך הצפייה (בלי פקודות, עובד גם כשהמחשב כבוי):\n{view_part}\n\n"
+            "אל תעביר את הקישורים הלאה. קישור חדש מבטל את הקודם של אותו מסך: "
+            "מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם החדש.")
 
 
 def send_link_telegram(link: str, where: str = "על ה-Wi-Fi של הבית") -> str:
@@ -3417,7 +3447,7 @@ def send_link_telegram(link: str, where: str = "על ה-Wi-Fi של הבית") ->
     chat = telegram_chat(bot)
     if not chat:
         return "טלגרם: לא מצאתי צ'אט. שלח לבוט הודעה כלשהי (למשל /start) והפעל מחדש."
-    text = link_message(link, f"מסך המסחר עלה. לפתוח בטלפון, {where}:")
+    text = link_message(link, f"מסך המסחר עלה. קישורים חדשים לפתיחה בטלפון, {where}:")
     try:
         r = requests.post(f"https://api.telegram.org/bot{bot}/sendMessage", timeout=15,
                           json={"chat_id": chat, "text": text,

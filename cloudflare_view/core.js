@@ -11,7 +11,8 @@ const ACCOUNTS = [["swing", "סווינג", "ALPACA_SWING"], ["graham", "גרא�
   ["momentum", "מומנטום", "ALPACA_MOMENTUM"], ["book", "ספר (ניסוי)", "ALPACA_BOOK"]];
 const PROFIT_TARGET = 0.5, GRAHAM_HOLD = 365, SWING_HOLD = 20, EXPIRY_WARN = 14;
 const LIST_STALE_DAYS = 4;          // הסריקה רצה שלישי עד שבת, אז עד שלושה ימים ומשהו זה תקין
-const LINK_MINUTES = 10, LINKS_PER_WINDOW = 3, DEVICE_DAYS = 400;
+const SIGN_MINUTES = 5, LINKS_KEEP = 200, FAIL_LIMIT = 5, FAIL_MINUTES = 15;      // כמו ב-app.py
+const DEVICE_DAYS = 400;            // המקסימום שדפדפן מכבד
 const MOMENTUM_WHY = "מומנטום: בלי יעד ובלי סטופ - יוצאת באיזון החודשי אם ירדה מ-20 המובילות";
 const BOOK_WHY = "תוכנית הספר: בלי יעד ובלי מועד - יציאה רק בסטופ הנגרר (שפל 20 יום)";
 
@@ -320,8 +321,24 @@ const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
 const json = (status, body) => ({ status, headers: { ...BASE, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const html = (status, body, nonce) => ({ status, body, headers: { ...BASE, "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": `default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` } });
-const small = (status, inner) => html(status, `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>כניסה</title><style>:root{color-scheme:light dark}body{font:17px/1.6 system-ui,Arial,sans-serif;max-width:420px;margin:18vh auto 0;padding:0 20px;text-align:center}button{font:inherit;font-weight:600;padding:10px 22px;border-radius:999px;border:1px solid;cursor:pointer}</style>${inner}</html>`);
-const form = `<form method="post" action="/?t=request"><button>שלח לי קישור לטלגרם</button></form>`;
+// דף ריק בלי הסבר, כמו blank_page ב-app.py: מי שלא מאושר לא לומד כלום על המסך
+const blank = (status, extra) => { const r = html(status, "<!doctype html><title></title>"); return { ...r, headers: { ...r.headers, ...extra } }; };
+
+// רישום קישור חדש מהבוט (view_link ב-app.py). הבקשה חתומה בטוקן של הבוט, שידוע רק למחשב ול-Cloudflare,
+// ומגיע לכאן רק הגיבוב של הקישור. POST ל-"/?t=link", כי חומת האש מעבירה בלי עוגייה רק "/?t=".
+async function registerLink(req, deps) {
+  let m; try { m = JSON.parse(req.body); } catch { return false; }
+  const secret = deps.cfg.TELEGRAM_BOT_TOKEN, now = deps.now();
+  if (!secret || !m || !/^[0-9a-f]{64}$/.test(m.hash) || !/^[0-9a-f]{64}$/.test(m.sig) || !Number.isInteger(m.at)) return false;
+  if (Math.abs(now - m.at) > SIGN_MINUTES * 6e4) return false;
+  const enc = new TextEncoder(), k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const sig = Uint8Array.from(m.sig.match(/../g), x => parseInt(x, 16));
+  if (!await crypto.subtle.verify("HMAC", k, sig, enc.encode(`gd-view-link|${m.at}|${m.hash}`))) return false;
+  // used = 2: קישור מהבוט. IGNORE: שליחה חוזרת של אותה בקשה לא מחזירה קישור ישן לתוקף
+  await deps.db.prepare("INSERT OR IGNORE INTO links (id, created, used) VALUES (?, ?, 2)").bind(m.hash, now).run();
+  await deps.db.prepare("DELETE FROM links WHERE id NOT IN (SELECT id FROM links ORDER BY created DESC LIMIT ?)").bind(LINKS_KEEP).run();
+  return true;
+}
 
 // req: {method, host, path, query, cookie, origin, ua, ip, body}
 export async function handle(req, deps, page) {
@@ -329,6 +346,15 @@ export async function handle(req, deps, page) {
   const { db } = deps, now = deps.now(), cfg = deps.cfg, q = new URLSearchParams(req.query);
   const post = req.method === "POST";
   if (!post && req.method !== "GET") return json(405, { error: "method" });
+  const fail = async () => { await db.prepare("INSERT INTO failures (ip, at) VALUES (?, ?)").bind(req.ip, now).run(); return blank(401); };
+  const locked = async () => {
+    await db.prepare("DELETE FROM failures WHERE at < ?").bind(now - FAIL_MINUTES * 6e4).run();
+    return (await db.prepare("SELECT COUNT(*) AS n FROM failures WHERE ip = ?").bind(req.ip).first()).n >= FAIL_LIMIT;
+  };
+  if (post && req.path === "/" && q.get("t") === "link") {
+    if (await locked()) return blank(429);
+    return await registerLink(req, deps) ? json(200, { ok: true }) : fail();
+  }
   if (post && req.origin !== `https://${HOST}`) return json(403, { error: "origin" });
 
   let dev = null; const c = cookie(req.cookie, COOKIE);
@@ -337,42 +363,25 @@ export async function handle(req, deps, page) {
     if (dev && now - dev.last_seen > 36e5) await db.prepare("UPDATE devices SET last_seen = ?, ip = ? WHERE id = ?").bind(now, req.ip, dev.id).run();
   }
 
-  if (req.path === "/" && q.has("t")) {
-    const t = q.get("t"), window = now - LINK_MINUTES * 6e4;
-    if (dev) return { status: 302, headers: { ...BASE, Location: "/" }, body: "" };
-    if (post) {
-      if (t !== "request") return small(400, "<p>בקשה לא תקינה.</p>");
-      if (!cfg.TELEGRAM_BOT_TOKEN || !cfg.TELEGRAM_CHAT_ID) return small(503, "<p>המפתחות עוד לא הוזנו ב-Cloudflare.</p>");
-      const tok = random();
-      // הבדיקה והרישום בפקודה אחת, כדי שבקשות מקבילות לא יעקפו את המגבלה
-      const r = await db.prepare("INSERT INTO links (id, created, used) SELECT ?, ?, 0 WHERE (SELECT COUNT(*) FROM links WHERE created > ?) < ?")
-        .bind(await sha(tok), now, window, LINKS_PER_WINDOW).run();
-      if (!r.meta.changes) return small(429, `<p>נשלחו יותר מדי קישורים. נסה שוב בעוד ${LINK_MINUTES} דקות.</p>`);
-      await db.prepare("DELETE FROM links WHERE created < ?").bind(now - 864e5).run();
-      let ok = false;
-      try {
-        const s = await deps.fetch(`https://api.telegram.org/bot${cfg.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST",
-          headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15000),
-          body: JSON.stringify({ chat_id: cfg.TELEGRAM_CHAT_ID, disable_web_page_preview: true,
-            text: `כניסה למסך הצפייה (${deviceName(req.ua)}).\nתקף ל-${LINK_MINUTES} דקות, לפעם אחת. לפתוח במכשיר שרוצים לאשר:\nhttps://${HOST}/?t=${tok}\n\nאם לא ביקשת, אפשר להתעלם.` }) });
-        ok = s.ok;
-      } catch { /* מדווחים למטה */ }
-      return ok ? small(200, "<h2>הקישור נשלח לטלגרם</h2><p>פתח אותו במכשיר הזה, בדפדפן שבו תשתמש.</p>") : small(502, "<p>השליחה לטלגרם נכשלה. נסה שוב.</p>");
+  // אותם כללים כמו guard ב-app.py: הקישור האחרון מאשר, קישור ישן מסיר את המכשיר, וניחושים נחסמים
+  if (q.has("t") && !post) {
+    if (await locked()) return blank(429);
+    const h = await sha(q.get("t")), home = { status: 302, body: "", headers: { ...BASE, Location: "/" } };
+    const last = await db.prepare("SELECT id FROM links WHERE used = 2 ORDER BY created DESC LIMIT 1").bind().first();
+    if (last && last.id === h) {
+      if (dev) return home;
+      const id = random();
+      await db.prepare("INSERT INTO devices (id, name, ip, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)").bind(await sha(id), deviceName(req.ua), req.ip, now, now).run();
+      return { ...home, headers: { ...home.headers, "Set-Cookie": `${COOKIE}=${id}; Path=/; Max-Age=${DEVICE_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax` } };
     }
-    if (!t) return small(200, `<h2>מסך צפייה</h2><p>המכשיר הזה עוד לא אושר.</p>${form}`);
-    if (/^[0-9a-f]{64}$/.test(t)) {
-      const r = await db.prepare("UPDATE links SET used = 1 WHERE id = ? AND used = 0 AND created > ?").bind(await sha(t), window).run();
-      if (r.meta.changes === 1) {
-        const id = random();
-        await db.prepare("INSERT INTO devices (id, name, ip, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)").bind(await sha(id), deviceName(req.ua), req.ip, now, now).run();
-        return { status: 302, body: "", headers: { ...BASE, Location: "/", "Set-Cookie": `${COOKIE}=${id}; Path=/; Max-Age=${DEVICE_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax` } };
-      }
+    if (await db.prepare("SELECT id FROM links WHERE id = ?").bind(h).first()) {
+      if (dev) await db.prepare("DELETE FROM devices WHERE id = ?").bind(dev.id).run();
+      return blank(401, { "Set-Cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` });
     }
-    return small(401, `<h2>הקישור לא תקף</h2><p>הוא פג או שכבר נוצל.</p>${form}`);
+    return fail();
   }
 
-  if (!dev) return req.path.startsWith("/api/") ? json(401, { error: "המכשיר לא מאושר", login: true })
-    : { status: 302, headers: { ...BASE, Location: "/?t=" }, body: "" };
+  if (!dev) return blank(401);
 
   if (req.path === "/" && !post) { const nonce = random(); return html(200, page.replaceAll("__NONCE__", nonce), nonce); }
   if (req.path === "/api/view" && !post) {

@@ -8,7 +8,12 @@ import app
 LAN = {"REMOTE_ADDR": "192.168.1.20"}
 
 
-def _setup(tmp: Path):
+_real_view_link = app.view_link
+
+
+def _setup(tmp: Path, name: str = ""):
+    # אף בדיקה לא פונה למסך הצפייה האמיתי
+    app.view_link = _real_view_link if "view_link" in name else (lambda: None)
     app.TOKENS_FILE = tmp / "link_tokens.json"
     app.DEVICES_FILE = tmp / "devices.json"
     app._devices = None
@@ -95,15 +100,52 @@ def test_tokens_file_keeps_only_hashes_of_old(c):
     assert first not in text
 
 
+def test_view_link_registers_signed_hash_only():
+    import hashlib
+    import hmac
+    calls = []
+
+    class R:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"ok": True}
+    orig, old = app.requests.post, os.environ.get("TELEGRAM_BOT_TOKEN")
+    os.environ["TELEGRAM_BOT_TOKEN"] = "bot-secret"
+    app.requests.post = lambda url, **kw: calls.append((url, kw["json"])) or R
+    try:
+        link = app.view_link()
+        url, body = calls[0]
+        assert url == app.VIEW_URL + "?t=link" and link.startswith(app.VIEW_URL + "?t=")
+        assert _tok(link) not in str(body) and "bot-secret" not in str(body)
+        assert body["hash"] == hashlib.sha256(_tok(link).encode()).hexdigest()
+        msg = f"gd-view-link|{body['at']}|{body['hash']}".encode()
+        assert body["sig"] == hmac.new(b"bot-secret", msg, hashlib.sha256).hexdigest()
+        R.status_code = 401
+        assert app.view_link() is None
+    finally:
+        app.requests.post = orig
+        os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+        if old is not None:
+            os.environ["TELEGRAM_BOT_TOKEN"] = old
+
+
+def test_link_message_when_view_screen_is_down():
+    text = app.link_message("https://main/?t=x", "head")        # view_link מוחזר None ב-_setup
+    assert "https://main/?t=x" in text and "הקודם שלו עדיין תקף" in text
+
+
 def test_link_command_sends_fresh_link():
     sent = []
-    orig = app.tg_call
+    orig, app.view_link = app.tg_call, lambda: "https://view/?t=v"
     os.environ["TELEGRAM_CHAT_ID"] = "42"
     app.tg_call = lambda method, **kw: sent.append(kw)
     try:
         before = app.TOKEN
         app.tg_handle_message({"chat": {"id": 42}, "text": "/link"})
         assert sent and app.TOKEN != before and app.TOKEN in sent[0]["text"]
+        assert len(sent) == 1 and "https://view/?t=v" in sent[0]["text"]
         sent.clear()
         app.tg_handle_message({"chat": {"id": 99}, "text": "/link"})     # צ'אט זר
         assert not sent
@@ -116,7 +158,7 @@ def main() -> int:
     fails = 0
     for t in tests:
         with tempfile.TemporaryDirectory() as d:
-            c = _setup(Path(d))
+            c = _setup(Path(d), t.__name__)
             try:
                 t(c) if t.__code__.co_argcount else t()
                 print(f"ok   {t.__name__}")
