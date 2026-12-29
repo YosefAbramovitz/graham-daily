@@ -1,4 +1,4 @@
-import { handle, parseEnv } from "./core.js";
+import { handle, envConfig } from "./core.js";
 import PAGE from "./page.html";
 
 export default {
@@ -8,7 +8,7 @@ export default {
       const r = await handle({ method: request.method, host: u.hostname, path: u.pathname, query: u.search,
         cookie: h.get("Cookie"), origin: h.get("Origin"), ua: h.get("User-Agent") || "", ip: h.get("CF-Connecting-IP") || "",
         body: request.method === "POST" ? (await request.text()).slice(0, 2000) : "" },
-      { db: env.DB, cfg: parseEnv(env.APP_ENV), now: () => Date.now(), fetch: (...a) => fetch(...a) }, PAGE);
+      { db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a) }, PAGE);
       return new Response(r.body, { status: r.status, headers: r.headers });
     } catch (e) {
       console.error(e && e.name);              // בלי פרטים: השגיאה עלולה להכיל כתובת עם טוקן

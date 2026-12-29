@@ -21,6 +21,12 @@ export function parseEnv(text) {
   }
   return out;
 }
+// המפתחות יכולים להיות משתנים נפרדים ב-Cloudflare, או כולם יחד בסוד APP_ENV
+export function envConfig(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (/^(ALPACA|TELEGRAM)_/.test(k) && typeof v === "string") out[k] = v.trim();
+  return { ...out, ...parseEnv(env.APP_ENV) };
+}
 export function accounts(cfg) {
   return ACCOUNTS.filter(([, , p]) => cfg[p + "_KEY_ID"] && cfg[p + "_SECRET_KEY"])
     .map(([id, label, p]) => ({ id, label, key: cfg[p + "_KEY_ID"], secret: cfg[p + "_SECRET_KEY"] }));
@@ -200,7 +206,8 @@ function deviceName(ua) {
   const br = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung" : /Firefox/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
   return (os + " " + br).trim();
 }
-const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+// same-origin ולא no-referrer: עם no-referrer הדפדפן שולח "Origin: null" בטופס, ובדיקת ה-origin חוסמת גם את הדף שלנו
+const BASE = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
   "Strict-Transport-Security": "max-age=31536000", "X-Robots-Tag": "noindex" };
 const json = (status, body) => ({ status, headers: { ...BASE, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const html = (status, body, nonce) => ({ status, body, headers: { ...BASE, "Content-Type": "text/html; charset=utf-8",
