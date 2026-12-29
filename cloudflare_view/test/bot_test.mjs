@@ -2,7 +2,7 @@
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { fileURLToPath, pathToFileURL } from "node:url"; import { DatabaseSync } from "node:sqlite";
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), ".."), TMP = fs.mkdtempSync(path.join(os.tmpdir(), "gdbot-"));
 fs.writeFileSync(path.join(TMP, "package.json"), '{"type":"module"}');
-for (const f of ["core.js", "bot.js"]) fs.copyFileSync(path.join(SRC, f), path.join(TMP, f));
+for (const f of ["core.js", "bot.js", "flow.js", "trade.js"]) fs.copyFileSync(path.join(SRC, f), path.join(TMP, f));
 const C = await import(pathToFileURL(path.join(TMP, "core.js"))), B = await import(pathToFileURL(path.join(TMP, "bot.js")));
 let n = 0, bad = 0; const eq = (m, a, b) => { n++; if (JSON.stringify(a) !== JSON.stringify(b)) { bad++; console.log("FAIL", m, a, b); } };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
@@ -91,7 +91,7 @@ clock.timestamp = "2027-01-14T09:40:00-05:00"; tgUp = false; eq("telegram down",
 eq("then sent", await B.alertTick(deps, 0, true), "sent 1");
 ordersUp = false; clock.timestamp = "2027-01-15T09:40:00-05:00"; sent = []; await B.alertTick(deps, 0, true); eq("failure reported once", [count("לא הצלחתי לבדוק"), await B.alertTick(deps, 0, true), sent.length], [1, "sent before", 1]); ordersUp = true;
 // ‏/ratings כשהמחשב כבוי: מידע בלבד
-sent = []; files["swing_scan.json"] = { as_of: "2026-12-29", rows: [{ ticker: "BBB" }], momentum: { tickers: [] } }; files["tech_results.csv"] = "ticker,signal_kind\nCCC,x\n";
+sent = []; files["swing_scan.json"] = { day: "2026-12-29", as_of: "2026-12-29", rows: [{ ticker: "BBB" }], momentum: { tickers: [] } }; files["tech_results.csv"] = "ticker,signal_kind\nCCC,x\n";
 await update(msg(60, "/ratings")); await settle();
 eq("cloud ratings", [sent.length, count("סווינג · AAA (מוחזקת)"), count("סווינג · BBB (מועמדת)"), count("reply_markup")], [1, 1, 1, 0]);
 files["ratings_recent.json"].at = "2026-12-20T00:00:00Z"; await update(msg(61, "/ratings")); await settle(); eq("old ratings refused", count("אין בדיקה עדכנית"), 1);

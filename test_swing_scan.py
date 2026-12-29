@@ -16,7 +16,7 @@ def _scan(result):
     ss.SWING_FILE = Path(tempfile.mkdtemp()) / "s.json"
     app.last_closed_day = lambda: DAY
     app._swing_run = lambda d: (calls.append(d), app._swing.update(data=result, error=None))
-    app.momentum_ranking = lambda: {"asof": "2026-11-30", "rows": [{"ticker": "NVDA"}]}
+    app.momentum_ranking = lambda: {"asof": ss.momentum.signal_days(app.ny_day())[1].isoformat(), "rows": [{"ticker": "NVDA", "rank": 1, "ret": 0.5}]}
     try:
         codes = [ss.scan_swing(), ss.scan_swing()]
         text = ss.SWING_FILE.read_text(encoding="utf-8") if ss.SWING_FILE.exists() else None
@@ -47,11 +47,15 @@ def test_ratings():
     keep = (app._swing_universe, ratings.fetch, ss.RATINGS_FILE)
     ss.RATINGS_FILE = Path(tempfile.mkdtemp()) / "r.json"
     app._swing_universe = lambda: ["BRK-B", "XYZ"]
+    ss._reset_yahoo = lambda: None
+    quiet = {"day": "2020-01-01", "firm": "F", "from": "", "to": "Buy", "action": "main", "target": None}
     row = {"day": date.today().isoformat(), "firm": "F", "from": "Buy", "to": "Hold", "action": "down", "target": None}
     try:
         ratings.fetch = lambda s: 1 / 0
         assert ss.scan_ratings(0) == 1 and not ss.RATINGS_FILE.exists()
-        ratings.fetch = lambda s: [row] if s == "BRK-B" else []
+        ratings.fetch = lambda s: []                 # תשובות ריקות = Yahoo חסם, לא "אין שינויים"
+        assert ss.scan_ratings(0) == 1 and not ss.RATINGS_FILE.exists()
+        ratings.fetch = lambda s: [row] if s == "BRK-B" else [quiet]
         assert ss.scan_ratings(0) == 0
         d = json.loads(ss.RATINGS_FILE.read_text(encoding="utf-8"))
         assert list(d["events"]) == ["BRK.B"] and d["events"]["BRK.B"][0]["kind"] == "down" and d["checked"] == 2

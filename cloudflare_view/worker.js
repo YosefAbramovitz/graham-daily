@@ -1,8 +1,10 @@
 import { handle, envConfig } from "./core.js";
 import { alertTick, handleBot, summaryTick } from "./bot.js";
+import { minuteTick } from "./flow.js";
+import * as trade from "./trade.js";
 import PAGE from "./page.html";
 
-const makeDeps = (env, ctx) => ({ db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
+const makeDeps = (env, ctx) => ({ trade, db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
   sleep: ms => new Promise(r => setTimeout(r, ms)), later: p => ctx.waitUntil(p) });
 
 export default {
@@ -21,6 +23,10 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    if (event.cron.startsWith("* ")) {
+      try { const r = await minuteTick(makeDeps(env, ctx)); if (!/^(off|closed|sent before)$/.test(r)) console.log("minute:", r); } catch (e) { console.error("minute", e && e.name); }
+      return;
+    }
     const deps = makeDeps(env, ctx), t = new Date(event.scheduledTime), evening = t.getUTCHours() >= 20;
     try { console.log(evening ? "summary:" : "alerts:", await (evening ? summaryTick(deps) : alertTick(deps, (t.getUTCMinutes() - 40) / 5, t.getUTCHours() >= 15))); }
     catch (e) { console.error(evening ? "summary" : "alerts", e && e.name); }
