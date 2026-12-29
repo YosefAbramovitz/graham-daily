@@ -37,7 +37,7 @@ export async function run(){
   const db=DB(),deps={db,cfg,now:()=>t,fetch:mockFetch};
   const go=(method,path,query="",x={})=>C.handle({method,path,query,host:C.HOST,cookie:"",origin:method==="POST"?"https://"+C.HOST:null,ua:"Android Chrome",ip:"1.1.1.1",body:"",...x},deps,PAGE);
   eq("other host",(await go("GET","/","",{host:"x.workers.dev"})).status,404);
-  for(const p of ["/api/view","/api/devices"])eq("401 "+p,(await go("GET",p)).status,401);
+  for(const p of ["/api/view","/api/devices","/api/compare"])eq("401 "+p,(await go("GET",p)).status,401);
   eq("remove 401",(await go("POST","/api/devices/remove")).status,401);
   eq("home redirect",(await go("GET","/")).headers.Location,"/?t=");
   eq("foreign origin",(await go("POST","/","?t=request",{origin:"https://evil.example"})).status,403);
