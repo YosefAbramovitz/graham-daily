@@ -122,7 +122,7 @@ LIVE = False          # נדרס מ---live בשורת ההפעלה
 REMOTE = False        # נדרס מ---lan או --public בשורת ההפעלה
 PUBLIC = False        # --public: פתוח גם לאינטרנט, ב-HTTPS בלבד
 TOKEN = ""
-LOCAL_PORT = 5001     # במצב --public: HTTP רגיל למחשב עצמו בלבד
+LOCAL_PORT = 5001     # במצב --public: HTTP רגיל למחשב עצמו, ולמנהרת Cloudflare (עם טוקן)
 COOKIE = "gd_token"
 
 # טווחי הכתובות של רשת פנימית (RFC 1918, ו-IPv6 מקומי)
@@ -147,6 +147,39 @@ def _addr(value: str):
 def is_local(value: str) -> bool:
     ip = _addr(value)
     return bool(ip and ip.is_loopback)
+
+
+# מנהרת Cloudflare (cloudflared) רצה על המחשב הזה, ולכן כל גולש שמגיע דרכה נראה
+# כמו 127.0.0.1. "המחשב עצמו" הוא רק חיבור מקומי, לכתובת מקומית, בלי כותרות פרוקסי.
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def via_proxy() -> bool:
+    """החיבור מקומי, אבל הבקשה הגיעה דרך מנהרה או פרוקסי. בספק - כן."""
+    if not is_local(request.remote_addr or ""):
+        return False
+    for name in request.headers.keys():
+        n = name.lower()
+        if n.startswith(("cf-", "x-forwarded-")) or n in ("cdn-loop", "forwarded", "via", "x-real-ip"):
+            return True
+    host = (request.headers.get("Host") or "").strip().lower()
+    name = host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]
+    return name not in LOCAL_HOSTS
+
+
+def client_ip() -> str:
+    """הכתובת של הגולש. הכותרת של Cloudflare נחשבת רק כשהחיבור הוא מהמחשב עצמו."""
+    if via_proxy():
+        ip = _addr(request.headers.get("Cf-Connecting-Ip", ""))
+        return str(ip) if ip else "proxy"
+    return request.remote_addr or ""
+
+
+def is_https() -> bool:
+    """HTTPS אצל הגולש: ישירות, או מול Cloudflare כשהבקשה באה מהמנהרה."""
+    if via_proxy():
+        return request.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+    return request.is_secure
 
 
 def is_lan(value: str) -> bool:
@@ -287,13 +320,13 @@ def approve_device(resp):
     """רושם את המכשיר הנוכחי כמאושר ומצמיד לו עוגייה לעשר שנים."""
     did = secrets.token_urlsafe(24)
     devices()[did] = {"name": device_label(request.headers.get("User-Agent", "")),
-                      "ip": request.remote_addr, "first_seen": now_iso(), "last_seen": now_iso()}
+                      "ip": client_ip(), "first_seen": now_iso(), "last_seen": now_iso()}
     save_devices()
     # Lax ולא Strict: הקישור נפתח מטלגרם (אתר אחר), ודפדפן לא שולח עוגייה
     # Strict בשרשרת ניווט שהתחילה מאתר אחר - גם לא אחרי ההפניה. פעולות
     # שמשנות משהו הן POST, ו-Lax לא שולח אותן מאתר אחר.
     resp.set_cookie(DEVICE_COOKIE, did, max_age=DEVICE_MAX_AGE, httponly=True, samesite="Lax",
-                    secure=request.is_secure)
+                    secure=is_https())
     resp.delete_cookie(COOKIE)
     return resp
 
@@ -333,14 +366,15 @@ def guard():
     עם הטוקן נכנס מעכשיו בלי טוקן; מכשיר חדש צריך את הקישור עם הטוקן."""
     if not REMOTE:
         return None
-    who = request.remote_addr or ""
-    if is_local(who):
+    who = client_ip()
+    proxied = via_proxy()
+    if is_local(who) and not proxied:
         return None
-    if not is_lan(who) and not PUBLIC:
+    if (proxied or not is_lan(who)) and not PUBLIC:
         return blank_page(403)
     if request.path == "/ca.crt":            # תעודת ה-CA הפרטי: ציבורית, בלי טוקן
         return None
-    if PUBLIC and not request.is_secure:
+    if PUBLIC and not is_https():
         return blank_page(403)
     given = request.args.get("t")
     if given is not None:
@@ -780,7 +814,7 @@ def api_account():
         return jsonify({"error": "אין מפתחות לחשבון הזה"}), 400
     resp = jsonify({"current": a})
     resp.set_cookie(ACCT_COOKIE, a, max_age=DEVICE_MAX_AGE, httponly=True, samesite="Lax",
-                    secure=request.is_secure)
+                    secure=is_https())
     return resp
 
 
