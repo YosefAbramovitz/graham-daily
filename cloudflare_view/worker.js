@@ -9,7 +9,7 @@ export default {
   async fetch(request, env, ctx) {
     const u = new URL(request.url), h = request.headers;
     try {
-      const req = { method: request.method, host: u.hostname, path: u.pathname, query: u.search,
+      const req = { method: request.method, host: u.hostname, secure: u.protocol === "https:", path: u.pathname, query: u.search,
         cookie: h.get("Cookie"), origin: h.get("Origin"), ua: h.get("User-Agent") || "", ip: h.get("CF-Connecting-IP") || "",
         tgSecret: h.get("X-Telegram-Bot-Api-Secret-Token"),
         body: request.method === "POST" ? (await request.text()).slice(0, u.pathname === "/tg" ? 100000 : 2000) : "" };

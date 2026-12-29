@@ -72,6 +72,7 @@ export async function run(){
   for(let i=0;i<7;i++) await go("GET","/","?t=tok1",ip(3)); eq("old link is not a guess",(await go("GET","/","?t=tok2",ip(3))).status,302); db.devices.length=0;
   for(let i=0;i<5;i++) eq("guess",(await go("GET","/","?t=nope",ip(4))).status,401);
   eq("locked",(await go("GET","/","?t=tok2",ip(4))).status,429); t+=16*6e4; { const o=await go("GET","/","?t=tok2",ip(4)); eq("unlocked",o.status,302); c.cookie=o.headers["Set-Cookie"].split(";")[0]; }
+  eq("http blocked",[(await go("GET","/","?t=tok2",{...ip(5),secure:false})).status,(await go("GET","/","",{...c,secure:false})).status,(await go("GET","/","",{...c,secure:true})).status],[403,403,200]);
   const j=JSON.parse((await go("GET","/api/devices","",c)).body); eq("devices",j.rows.length,1);
   eq("removed",(await go("POST","/api/devices/remove","",{...c,body:JSON.stringify({id:j.rows[0].id})})).status,200); eq("locked out",(await go("GET","/api/view","",c)).status,401);
   return {checks:n,bad:bad.slice(0,20),badCount:bad.length};
