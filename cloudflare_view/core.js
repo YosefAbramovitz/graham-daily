@@ -158,11 +158,17 @@ export function liveRow(p, quote, ent, fromCsv, open, today, acct, swings) {
 }
 
 // ---------- אלפקה: קריאה בלבד ----------
-async function alpaca(deps, a, url) {
+// מחירים ושעון השוק זהים בכל החשבונות, ולכן מפתח שנדחה מוחלף במפתח של חשבון אחר.
+// קריאת חשבון לא מוחלפת לעולם: כל מפתח פותח רק את החשבון שלו.
+async function alpaca(deps, a, url, tried = [a.id]) {
   let r;
   try {
     r = await deps.fetch(url, { method: "GET", headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret }, signal: AbortSignal.timeout(15000) });
   } catch { throw new Error("אין חיבור לאלפקה"); }
+  if (r.status === 401 && (url.startsWith(DATA) || url === PAPER + "/v2/clock")) {
+    const b = accounts(deps.cfg).find(x => !tried.includes(x.id));
+    if (b) return alpaca(deps, b, url, [...tried, b.id]);
+  }
   if (r.status === 401) throw new Error(`אלפקה דחתה את המפתח של חשבון ${a.label} (401). `
     + (a.key.startsWith("PK") ? "הסוד לא מתאים למזהה, או שהמפתח הוחלף באלפקה." : "המזהה לא מתחיל ב-PK, ולכן הוא לא של חשבון נייר."));
   if (!r.ok) throw new Error(`אלפקה השיבה ${r.status}`);

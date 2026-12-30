@@ -39,8 +39,14 @@ jobs:
         id: swing
         continue-on-error: true
         env:
-          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID || secrets.ALPACA_SWING_KEY_ID }}
-          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY || secrets.ALPACA_SWING_SECRET_KEY }}
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_SWING_KEY_ID: ${{ secrets.ALPACA_SWING_KEY_ID }}
+          ALPACA_SWING_SECRET_KEY: ${{ secrets.ALPACA_SWING_SECRET_KEY }}
+          ALPACA_GRAHAM_KEY_ID: ${{ secrets.ALPACA_GRAHAM_KEY_ID }}
+          ALPACA_GRAHAM_SECRET_KEY: ${{ secrets.ALPACA_GRAHAM_SECRET_KEY }}
+          ALPACA_MOMENTUM_KEY_ID: ${{ secrets.ALPACA_MOMENTUM_KEY_ID }}
+          ALPACA_MOMENTUM_SECRET_KEY: ${{ secrets.ALPACA_MOMENTUM_SECRET_KEY }}
         run: python swing_scan.py swing
 
       - name: Analyst ratings
