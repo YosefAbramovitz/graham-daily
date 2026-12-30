@@ -13,7 +13,7 @@ export function makeDb() {
     all: async () => ({ results: st.all(...a) }), run: async () => ({ meta: { changes: Number(st.run(...a).changes) } }) }; } };
 }
 let t = Date.parse("2026-12-29T21:20:00Z"), sent = [], tasks = [], clock = { is_open: false, timestamp: "2026-12-29T16:20:00-05:00" }, hook = `https://${C.HOST}/tg`, tgUp = true;
-const db = makeDb(), cfg = { TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42", ALPACA_SWING_KEY_ID: "k", ALPACA_SWING_SECRET_KEY: "s" };
+const db = makeDb(), cfg = { TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42", ALPACA_SWING_KEY_ID: "PKk", ALPACA_SWING_SECRET_KEY: "s" };
 let onSleep = async () => {}; const tick = ms => new Promise(r => setTimeout(r, ms));
 const deps = { db, cfg, now: () => t, later: p => tasks.push(p), sleep: async ms => { await onSleep(); await tick(20); t += ms; },
   fetch: async (u, o = {}) => {

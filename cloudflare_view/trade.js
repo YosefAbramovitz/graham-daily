@@ -1,7 +1,8 @@
 // מסחר מהענן: תוכניות, שליחה, ביטול, חידוש ומכירה. זהה ל-plans.py, momentum.py, exit_orders.py ולפעולות ב-app.py.
-// הכתובת של חשבונות הנייר קבועה בקוד (PAPER ב-core.js), ואין כאן דרך להגיע לחשבון אמיתי.
+// גראהם ומומנטום תמיד בחשבונות נייר. הסווינג יכול להיות בחשבון אמיתי, ואז הכללים זהים,
+// ומכירה או ביטול אפשריים רק למה שהסווינג קנה.
 // כל פעולה כאן מגיעה מלחיצה מאושרת של המשתמש, במסך או בטלגרם. שום הוראה לא נשלחת לבד.
-import { PAPER, REPO_RAW, accounts, addDays, alpacaData, alpacaGet, flatten, isTrading, lastClosed, num, swingEntries, swingScan, watchRows } from "./core.js";
+import { REPO_RAW, accounts, addDays, alpacaData, alpacaGet, base, flatten, isSwing, isTrading, lastClosed, num, swingEntries, swingScan, watchRows } from "./core.js";
 
 export const TOP_N = 20, SWING_MAX = 15, GRAHAM_SLOTS = 15;
 const RISK = 0.005, QRISK = { 0: 0, 1: 0.0025, 2: 0.005, 3: 0.01 }, MAX_POS = 0.2, MAX_GAP = 0.2, MIN_TRADE = 1, DRIFT = 0.02, TARGET = 0.5, ABOVE_MARKET = 0.03;
@@ -90,7 +91,7 @@ const momBody = (p, id) => ({ symbol: p.ticker, side: p.side, type: "market", ti
 // ---------- אלפקה ----------
 async function send(deps, a, method, path, body) {
   try {
-    const r = await deps.fetch(PAPER + path, { method, headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret, "Content-Type": "application/json" },
+    const r = await deps.fetch(base(a) + path, { method, headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
     const j = await r.json().catch(() => ({}));
     return r.ok ? { ok: true, data: j || {} } : { ok: false, error: `אלפקה השיבה ${r.status}: ${String(j.message || "").slice(0, 200)}` };
@@ -113,8 +114,11 @@ const swingMap = async (deps, a) => swingEntries(flatten(await alpacaGet(deps, a
 const swingCount = (b, map) => [...b.held].filter(s => map[s]).length + b.orders.filter(o => o.side === "buy" && String(o.client_order_id || "").startsWith("swing-")).length;
 const market = async (deps, a) => (await alpacaGet(deps, a, "/v2/clock")).is_open === true;
 const none = reason => ({ plan: [], reason });
+export const swingHeld = swingMap;
 export const watch = async deps => { const r = await deps.fetch(REPO_RAW + "tech_results.csv", { cf: { cacheTtl: 300 }, signal: AbortSignal.timeout(15000) }); return r.ok ? watchRows(await r.text()) : []; };
 
+export const getState = async (deps, k) => ((await deps.db.prepare("SELECT value FROM state WHERE key = ?").bind(k).first()) || {}).value;
+export const putState = (deps, k, v) => deps.db.prepare("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v).run();
 // ---------- תוכניות ----------
 async function swingPlan(deps, a) {
   const scan = await swingScan(deps);
@@ -123,7 +127,7 @@ async function swingPlan(deps, a) {
   if (!scan.rows.length) return none("אין אותות היום");
   const [b, map, px] = await Promise.all([book(deps, a), swingMap(deps, a), prices(deps, a, scan.rows.map(r => r.ticker))]);
   const plan = planSwing(scan.rows, b.equity, b.cash, px, b.busy, swingCount(b, map));
-  return { plan, equity: b.equity, cash: b.cash, reason: plan.length ? null : "אין מקום פנוי או מזומן" };
+  return { plan, live: a.live, equity: b.equity, cash: b.cash, reason: plan.length ? null : "אין מקום פנוי או מזומן" };
 }
 async function grahamPlan(deps, a) {
   const rows = await watch(deps);
@@ -133,8 +137,6 @@ async function grahamPlan(deps, a) {
   const plan = planGraham(rows, b.equity, b.cash, px, b.busy, b.count);
   return { plan, equity: b.equity, cash: b.cash, reason: plan.length ? null : "התיק מלא (15) או שאין מזומן" };
 }
-export const getState = async (deps, k) => ((await deps.db.prepare("SELECT value FROM state WHERE key = ?").bind(k).first()) || {}).value;
-export const putState = (deps, k, v) => deps.db.prepare("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v).run();
 async function momentumPlan(deps, a) {
   const today = nyDay(deps.now()), scan = await swingScan(deps), m = (scan && scan.momentum) || {};
   if (await getState(deps, "momentum_done") === today.slice(0, 7)) return none("האיזון של החודש כבר בוצע; הבא ביום המסחר הראשון של החודש הבא");
@@ -161,7 +163,21 @@ async function sendMomentum(deps, a, p) {
   return result(p, r);
 }
 // שולח רק סימולים שאושרו, אחרי חישוב מחדש
-export async function execute(deps, kind, want) {
+const SWITCHED = "החשבון הוחלף בין נייר לכסף אמיתי מאז שההצעה הוכנה. לא נשלח כלום. בקש תוכנית חדשה.";
+// נעילה: שני אישורים בו זמנית (מסך וטלגרם) לא יקנו פעמיים באותו מזומן
+async function locked(deps, fn) {
+  const now = String(deps.now()), r = await deps.db.prepare("INSERT INTO state (key, value) VALUES ('live_lock', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(state.value AS INTEGER) < ?").bind(now, deps.now() - 12e4).run();
+  if (!r.meta.changes) return { rows: [], note: "קנייה אחרת בחשבון האמיתי עוד בתהליך. לא נשלח כלום. נסה שוב בעוד דקה." };
+  try { return await fn(); } finally { await deps.db.prepare("DELETE FROM state WHERE key = 'live_lock' AND value = ?").bind(now).run(); }
+}
+// live: מה שהמשתמש ראה כשאישר. אם החשבון הוחלף מאז, לא שולחים
+export async function execute(deps, kind, want, live = false) {
+  const a = accounts(deps.cfg).find(x => x.id === kind);
+  if (a && a.live !== !!live) return { rows: [], note: SWITCHED };
+  if (!a || !a.live) return executeNow(deps, kind, want);
+  return locked(deps, () => executeNow(deps, kind, want));
+}
+async function executeNow(deps, kind, want) {
   const a = accounts(deps.cfg).find(x => x.id === kind), ok = new Set((want || []).map(alp)), out = [];
   if (!a || !LABEL[kind] || !ok.size) return { rows: [] };
   if (kind === "momentum" && !await market(deps, a).catch(() => false)) return { rows: [], note: "השוק סגור: איזון מאשרים כשהשוק פתוח. לא נשלח כלום." };
@@ -224,6 +240,7 @@ async function cancel(deps, a, b) {
   if (b.confirm !== "CANCEL") return bad(400, "חסר אישור");
   const id = String(b.id || ""); if (!okId(id)) return bad(400, "מזהה פקודה לא תקין");
   const o = await alpacaGet(deps, a, `/v2/orders/${id}`);
+  if (a.live && !isSwing(o)) return bad(400, "זו לא הוראה של הסווינג, ולכן לא מבטלים אותה מכאן");
   if (!OPEN.has(o.status)) return bad(409, `הפקודה כבר במצב ${o.status} ואי אפשר לבטל אותה`);
   const r = await send(deps, a, "DELETE", `/v2/orders/${id}`);
   return r.ok ? { status: 200, body: { ok: true, ticker: o.symbol } } : bad(502, r.error);
@@ -276,10 +293,11 @@ export async function tradeApi(deps, req, q) {
     if (op === "buy") return await buyGraham(deps, a, b);
     if (op === "plan") {
       if (b.confirm !== "BUY" || !Array.isArray(b.tickers) || !LABEL[a.id]) return bad(400, "חסר אישור");
-      return { status: 200, body: await execute(deps, a.id, b.tickers.slice(0, 60)) };
+      return { status: 200, body: await execute(deps, a.id, b.tickers.slice(0, 60), b.live === true) };
     }
     if (op === "sell") {
       if (b.confirm !== "SELL" || a.id !== "swing") return bad(400, "חסר אישור");
+      if (a.live !== (b.live === true)) return bad(409, SWITCHED);
       const [r] = await closeSwing(deps, [b.ticker]); return r.ok ? { status: 200, body: r } : bad(502, r.error);
     }
   } catch (e) { return bad(502, e.message); }
@@ -306,7 +324,12 @@ export async function ratingBuy(deps, kind, sym) {
 export async function executeRating(deps, o) {
   const a = accounts(deps.cfg).find(x => x.id === o.acct), head = `${LABEL[o.acct]} - ${o.sym}: `;
   if (!a || !await market(deps, a).catch(() => false)) return head + "השוק סגור, לא נשלח כלום. שלח /ratings כשהוא פתוח.";
-  if (o.side === "sell") { const [r] = await closeSwing(deps, [o.sym], { any: true, kind: o.acct }); return head + (r.ok ? `נשלחה מכירה (${r.status})` : `❌ ${r.error}`); }
+  if (a.live !== !!o.live) return head + SWITCHED;
+  if (o.side === "sell") { const [r] = await closeSwing(deps, [o.sym], { any: !a.live, kind: o.acct }); return head + (r.ok ? `נשלחה מכירה (${r.status})` : `❌ ${r.error}`); }
+  if (a.live) { const r = await locked(deps, () => ratingSend(deps, a, o, head)); return typeof r === "string" ? r : head + r.note; }
+  return ratingSend(deps, a, o, head);
+}
+async function ratingSend(deps, a, o, head) {
   const { plan, reason } = await ratingBuy(deps, o.acct, o.sym), p = plan[0];
   if (!p) return head + `לא נקנה: ${reason}`;
   const r = o.acct === "momentum" ? await sendMomentum(deps, a, p) : result(p, await send(deps, a, "POST", "/v2/orders", o.acct === "swing" ? swingBody(p, cid(deps, "swing-", o.sym)) : entryBody(o.sym, p.qty, p.price, p.target)));

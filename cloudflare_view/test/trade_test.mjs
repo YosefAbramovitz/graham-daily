@@ -13,7 +13,7 @@ const id = i => `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`;
 const reset = () => { sentOrders = []; reject = null; X = { open: true, day: "2026-12-30", cash: "10000", equity: "10000", pos: {}, orders: [], hist: [], px: { AAA: 100, BBB: 50, CCC: 20, "BRK.B": 400 }, n: 100, urls: new Set(), fill: true, slow: 0 }; };
 reset();
 const res = (o, status = 200) => ({ ok: status < 300, status, json: async () => o, text: async () => typeof o === "string" ? o : JSON.stringify(o) });
-const cfg = { TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42" }; for (const k of ["GRAHAM", "MOMENTUM", "SWING"]) { cfg[`ALPACA_${k}_KEY_ID`] = "k"; cfg[`ALPACA_${k}_SECRET_KEY`] = "s"; }
+const cfg = { TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42" }; for (const k of ["GRAHAM", "MOMENTUM", "SWING"]) { cfg[`ALPACA_${k}_KEY_ID`] = "PKk"; cfg[`ALPACA_${k}_SECRET_KEY`] = "s"; }
 let tgUp = true;
 const deps = { trade: T, db, cfg, now: () => t, later: p => tasks.push(p), sleep: async ms => { t += ms; },
   fetch: async (u, o = {}) => {
@@ -78,13 +78,13 @@ eq("sell", [(await call("/api/trade/sell?acct=swing", { confirm: "SELL", ticker:
 // מפתח שנדחה בחשבון אחד: מוצג איזה חשבון, ושאר הלשוניות נשארות
 { const f = deps.fetch; cfg.ALPACA_SWING_KEY_ID = "PKbad"; deps.fetch = (u, o = {}) => (o.headers || {})["APCA-API-KEY-ID"]?.endsWith("bad") ? res({}, 401) : f(u, o); reset();
   r = await call("/api/view?acct=swing"); eq("rejected key", [r[0], r[1].error.includes("של חשבון סווינג (401). הסוד לא מתאים"), r[1].accounts.map(a => a.equity), JSON.stringify(r[1]).includes("PKbad")], [200, true, [null, 10000, 10000], false]);
-  cfg.ALPACA_SWING_KEY_ID = "AKbad"; eq("live key", (await call("/api/view?acct=swing"))[1].error.includes("לא של חשבון נייר"), true); const all = Object.keys(cfg).filter(k => /KEY_ID/.test(k)); eq("prices use another key", (await call("/api/swing"))[1].quotes_ok, true); reset();
+  cfg.ALPACA_SWING_KEY_ID = "AKbad"; eq("live key", (await call("/api/view?acct=swing"))[1].error.includes("מול החשבון האמיתי, וגם שם נדחה"), true); const all = Object.keys(cfg).filter(k => /KEY_ID/.test(k)); eq("prices use another key", (await call("/api/swing"))[1].quotes_ok, true); reset();
   cfg.ALPACA_GRAHAM_KEY_ID = "PKbad"; eq("third key", await C.alpacaData(deps, C.accounts(cfg)[0], "/v2/stocks/trades/latest?symbols=AAA"), { trades: { AAA: { p: 100 } } });
   cfg.ALPACA_MOMENTUM_KEY_ID = "PKbad"; eq("all rejected", await C.alpacaData(deps, C.accounts(cfg)[0], "/v2/stocks/trades/latest?symbols=AAA").catch(e => e.message.includes("401")), true);
-  for (const k of all) if (k !== "ALPACA_SWING_KEY_ID") cfg[k] = "k";
+  for (const k of all) if (k !== "ALPACA_SWING_KEY_ID") cfg[k] = "PKk";
   eq("orders never use another key", [(await call("/api/trade/plan?acct=swing", { confirm: "BUY", tickers: ["AAA"] }))[1].rows, sentOrders], [[], []]);
   eq("other account loads", (await call("/api/view?acct=graham"))[1].error, undefined);
-  eq("plan says why", (await call("/api/plan?acct=swing"))[1].reason.includes("סווינג (401)"), true); cfg.ALPACA_SWING_KEY_ID = "k"; deps.fetch = f; }
+  eq("plan says why", (await call("/api/plan?acct=swing"))[1].reason.includes("סווינג · לייב (401)"), true); cfg.ALPACA_SWING_KEY_ID = "PKk"; deps.fetch = f; }
 
 // ---------- טלגרם ----------
 const secret = await B.webhookSecret("tok"); let uid = 0;
@@ -124,4 +124,23 @@ X.pos.AAA = { symbol: "AAA", qty: "3" }; sentOrders = []; await press(ok(tg.find
 X.day = "2026-12-31"; t += 864e5; files["swing_scan.json"].day = "2026-12-30"; X.pos = {}; tg = []; await morning(); eq("next day: rating not repeated", tg.filter(x => (x[1].text || "").includes("בקשת מכירה")).length, 0);
 X.day = "2027-01-04"; t = Date.parse("2027-01-04T14:31:00Z"); tgUp = false; tg = []; X.pos = {}; let fails = 0; for (let i = 0; i < 40; i++) try { await F.minuteTick(deps); } catch { fails++; } eq("telegram down: gives up", [fails > 0 && fails < 20, sentOrders.length], [true, 1]); tgUp = true;
 eq("paper hosts only", [...X.urls].sort(), ["data.alpaca.markets", "paper-api.alpaca.markets"]);
+// ---------- סווינג בחשבון אמיתי: אותם כללים, רק מה שהסווינג קנה ----------
+{ t = Date.parse("2026-12-30T15:00:00Z"); files["swing_scan.json"].day = "2026-12-29"; reset(); X.day = "2026-12-30"; tg = []; q.exec("DELETE FROM offers");
+  const hits = [], f = deps.fetch; deps.fetch = (u, o = {}) => { const url = new URL(u); if (url.host.endsWith("alpaca.markets")) hits.push([o.headers["APCA-API-KEY-ID"], url.host, o.method || "GET", url.pathname]); return f(u, o); };
+  const paperPlan = (await call("/api/plan?acct=swing"))[1]; await F.offerPlan(deps, "swing"); const stale = tg.length - 1;
+  hits.length = 0; cfg.ALPACA_SWING_KEY_ID = "AKlive"; const P = b => call("/api/trade/plan?acct=swing", { confirm: "BUY", tickers: ["AAA"], ...b }), S = (sym, b) => call("/api/trade/sell?acct=swing", { confirm: "SELL", ticker: sym, ...b });
+  const lp = (await call("/api/plan?acct=swing"))[1]; eq("live: same plan as paper", [lp.plan, lp.live, paperPlan.live], [paperPlan.plan, true, false]);
+  await press(ok(stale)); eq("live: old paper offer refused", sentOrders, []);
+  eq("live: screen must say real money", [(await P({}))[1].rows, sentOrders], [[], []]);
+  eq("live: buy", [(await P({ live: true }))[1].rows.map(x => x.ok), sentOrders.map(x => [x[1].symbol, x[1].qty, x[1].order_class, x[1].client_order_id.slice(0, 6)])], [[true], [["AAA", "10", "oto", "swing-"]]]);
+  await T.putState(deps, "live_lock", String(t)); sentOrders = []; eq("live: one buy at a time", [(await P({ live: true }))[1].rows, sentOrders], [[], []]); q.exec("DELETE FROM state WHERE key = 'live_lock'");
+  reset(); X.pos.AAA = { symbol: "AAA", qty: "3", avg_entry_price: "90", current_price: "100", lastday_price: "99" }; X.pos.BBB = { ...X.pos.AAA, symbol: "BBB" }; X.hist = [entry]; X.orders = [{ id: id(1), symbol: "BBB", side: "buy", status: "new" }];
+  const v = (await call("/api/view?acct=swing"))[1]; eq("live: view", [v.live, v.rows.map(x => x.ticker), v.others, v.pending], [true, ["AAA"], 1, []]);
+  eq("live: other holding not sold", [(await S("BBB", { live: true }))[0], sentOrders], [502, []]); eq("live: other order not cancelled", [(await call("/api/trade/cancel?acct=swing", { confirm: "CANCEL", id: id(1) }))[0], sentOrders], [400, []]);
+  await T.executeRating(deps, { side: "sell", acct: "swing", sym: "BBB", live: true }); eq("live: rating sells only swing", sentOrders, []);
+  eq("live: sale without flag", [(await S("AAA"))[0], sentOrders], [409, []]); eq("live: sale", [(await S("AAA", { live: true }))[0], sentOrders], [200, [["CLOSE", "AAA"]]]);
+  tg = []; X.pos = {}; await F.offerPlan(deps, "swing"); eq("live: offer says real money", tg.at(-1)[1].text.includes("כסף אמיתי"), true); cfg.ALPACA_SWING_KEY_ID = "PKk"; sentOrders = []; await press(ok(tg.length - 1)); eq("back to paper: live offer refused", sentOrders, []);
+  cfg.ALPACA_SWING_KEY_ID = "AKlive"; cfg.ALPACA_GRAHAM_KEY_ID = "AKg"; reset(); await g({}); await call("/api/plan?acct=momentum");
+  eq("live: host by account", [hits.filter(h => h[1] === "api.alpaca.markets" && h[0] !== "AKlive").length, hits.filter(h => h[0] === "AKg" && h[1] === "api.alpaca.markets").length, hits.filter(h => h[0] === "AKlive" && h[1] === "paper-api.alpaca.markets").length, X.urls.has("api.alpaca.markets")], [0, 0, 0, false]);
+  cfg.ALPACA_SWING_KEY_ID = cfg.ALPACA_GRAHAM_KEY_ID = "PKk"; deps.fetch = f; }
 console.log(`${n - bad}/${n} passed`); fs.rmSync(TMP, { recursive: true }); process.exitCode = bad ? 1 : 0;

@@ -302,7 +302,8 @@ function ordersTable(rows){
       <td class="num sm">${esc(when(o.submitted_at))}</td><td class="num sm">${esc(when(o.filled_at))}</td></tr>`).join("")}
     </tbody></table></div>`;
 }
-let TRADE = false, ACCT_NOW = "";
+let TRADE = false, LIVE = false, ACCT_NOW = "";
+const REAL = `<div class="err"><b>כסף אמיתי.</b> ההוראה נשלחת לחשבון הלייב שלך באלפקה.</div>`;
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
 let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
 let WL = !CMP && localStorage.getItem("wl") === "1", WL_AT = 0, WL_BUSY = false, WROWS = [], WKIND = "";
@@ -423,6 +424,7 @@ async function compare(){
 function drawCompare(rows, funds){
   $("cmp-cards").innerHTML = rows.map(r => `<div class="pos"><div class="ph">${key(r)}<b>${esc(r.label)}</b></div>` + (r.error ? `<div class="err">${esc(r.error)}</div></div>` : `
     <div class="pr"><span class="price">${usd(r.equity, 0)}</span><span class="chg ${dir(r.ret)}">${n(pct(r.ret))}</span></div>
+    ${r.live ? `<div class="sm">חשבון אמיתי: הפקדות, משיכות והחזקות אחרות משפיעות על התשואה המוצגת.</div>` : ""}
     ${r.history_ok ? "" : `<div class="err">ההיסטוריה לא נטענה, ולכן אין תשואה אמיתית.</div>`}
     <div class="crow"><span>ירידה מקסימלית</span><b>${n(pct(r.maxdd))}</b></div>
     <div class="crow"><span>מזומן</span><b>${n(usd(r.cash, 0))}</b></div>
@@ -500,7 +502,8 @@ $("devs").addEventListener("click", async e => {
 function render(d){
   const a = d.account || {}, t = d.totals || {};
   TRADE = !!d.trading; ACCT_NOW = d.acct;
-  $("modepill").textContent = TRADE ? "חשבונות נייר" : "צפייה בלבד"; $("planbar").hidden = !TRADE || !["swing","graham","momentum"].includes(d.acct);
+  LIVE = !!d.live;
+  $("modepill").textContent = LIVE ? "💵 כסף אמיתי" : TRADE ? "חשבון נייר" : "צפייה בלבד"; $("modepill").className = LIVE ? "pill no" : "pill"; $("planbar").hidden = !TRADE || !["swing","graham","momentum"].includes(d.acct);
   tabs(d);
   OPEN = d.market_open;
   if (d.market_open === null) { $("mkt").className = "pill"; $("mkt").textContent = "מצב השוק לא ידוע"; }
@@ -522,8 +525,9 @@ function render(d){
 
   const rows = d.rows || [];
   $("c-pos").textContent = rows.length;
-  $("grid").innerHTML = rows.length ? rows.map(card).join("")
-    : `<div class="empty">אין פוזיציות פתוחות${(d.pending||[]).length ? " — הקנייה עוד ממתינה לביצוע, ראו למטה." : "."}</div>`;
+  const more = d.live && d.others ? `<div class="empty">יש בחשבון עוד ${d.others} החזקות שהסווינג לא קנה. הן לא מוצגות כאן, והמערכת לא תמכור אותן.</div>` : "";
+  $("grid").innerHTML = more + (rows.length ? rows.map(card).join("")
+    : `<div class="empty">אין פוזיציות פתוחות${(d.pending||[]).length ? " — הקנייה עוד ממתינה לביצוע, ראו למטה." : "."}</div>`);
   LAST = Object.fromEntries(rows.map(r => [r.ticker, r.last]));
   setTimeout(() => document.querySelectorAll(".price.fu,.price.fd").forEach(e => e.classList.remove("fu","fd")), 900);
 
@@ -545,7 +549,7 @@ async function load(){
     if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
     if (d.error) {
-      TRADE = false; ACCT_NOW = d.acct; tabs(d); LAST_OK = 0; $("dot").className = "dot stale"; $("age").textContent = "לא נטען";
+      TRADE = LIVE = false; ACCT_NOW = d.acct; tabs(d); LAST_OK = 0; $("dot").className = "dot stale"; $("age").textContent = "לא נטען";
       $("mkt").textContent = "…"; $("planbar").hidden = true; $("tiles").innerHTML = $("pend").innerHTML = $("ords").innerHTML = ""; $("grid").innerHTML = `<div class="empty">החשבון לא נטען.</div>`;
       ["c-pos","c-pend","c-ord"].forEach(k => $(k).textContent = "—");
       throw new Error(d.error);
@@ -611,19 +615,20 @@ function askPlan(){
     const detail = p => acct === "momentum" ? `${p.side === "sell" ? "מכירה" : "קנייה"} ${n(usd(p.value))}${p.rank ? ` · #${p.rank}` : " · יצאה מה-20"}`
       : `${n(`${p.qty} × ${usd(p.price)} = ${usd(p.value, 0)}`)} · ${acct === "swing" ? `סטופ ${n(usd(p.stop))}` : `יעד ${n(usd(p.target))}`}`;
     const on = () => [...dlg.querySelectorAll(".pick input:checked")].map(x => x.value);
-    ask(`תוכנית ${esc(name)}`, `<p class="sm">חשבון נייר, מזומן ${n(usd(d.cash, 0))}. המחירים מחושבים מחדש ברגע השליחה.${acct === "momentum" ? " קודם מכירות, ואחר כך קניות. רק כשהשוק פתוח." : ""} כלי סינון, לא המלצה.</p>
+    const live = !!d.live;
+    ask(`תוכנית ${esc(name)}`, `${live ? REAL : ""}<p class="sm">${live ? "מזומן" : "חשבון נייר, מזומן"} ${n(usd(d.cash, 0))}. המחירים מחושבים מחדש ברגע השליחה.${acct === "momentum" ? " קודם מכירות, ואחר כך קניות. רק כשהשוק פתוח." : ""} כלי סינון, לא המלצה.</p>
       <div class="list">${d.plan.map(p => `<label class="pick"><input type="checkbox" value="${esc(p.ticker)}" checked><span><b>${n(esc(p.ticker))}</b> <span class="sm">${detail(p)}</span></span></label>`).join("")}</div>`,
       "BUY", "שלח", async () => {
-        const r = await trade("plan", {confirm:"BUY", tickers: on()}, acct);
+        const r = await trade("plan", {confirm:"BUY", live, tickers: on()}, acct);
         return (r.rows.length ? r.rows.map(x => `<div class="row"><span>${x.ok ? "✅" : "❌"} ${esc(x.ticker)}</span><b class="sm">${esc(x.ok ? x.status : x.error)}</b></div>`).join("") : done("לא נשלחה אף פקודה.")) + (r.note ? done(esc(r.note)) : "");
       }, () => on().length > 0);
   }).catch(() => { if (dlg.open) dlg.querySelector("p").textContent = "התוכנית לא נטענה. נסה שוב."; });
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-sell],[data-renew],[data-cancel],[data-buy],#plan"); if (!b || !TRADE) return;
-  const d = b.dataset, acct = ACCT_NOW;
+  const d = b.dataset, acct = ACCT_NOW, live = LIVE;
   if (b.id === "plan") return askPlan();
-  if (d.sell) return ask(`מכירת ${esc(d.sell)}`, `<p class="sm">הסטופ מבוטל, ואז כל הכמות נמכרת במחיר השוק. כשהשוק סגור, המכירה תתבצע בפתיחה.</p>`, "SELL", "מכור", async () => done(`נשלחה מכירה (${esc((await trade("sell", {confirm:"SELL", ticker:d.sell}, acct)).status)}).`));
+  if (d.sell) return ask(`מכירת ${esc(d.sell)}`, `${live ? REAL : ""}<p class="sm">הסטופ מבוטל, ואז כל הכמות נמכרת במחיר השוק. כשהשוק סגור, המכירה תתבצע בפתיחה.</p>`, "SELL", "מכור", async () => done(`נשלחה מכירה (${esc((await trade("sell", {confirm:"SELL", live, ticker:d.sell}, acct)).status)}).`));
   if (d.cancel) return ask(`ביטול הקנייה של ${esc(d.s)}`, `<p class="sm">הפקודה עוד לא בוצעה. הביטול כולל גם את היעד והסטופ שלה.</p>`, "CANCEL", "בטל פקודה", async () => { await trade("cancel", {confirm:"CANCEL", id:d.cancel}, acct); return done("הביטול נשלח."); });
   if (d.renew) return ask(`חידוש פקודת היציאה של ${esc(d.renew)}`, `<p class="sm">פקודות המכירה הישנות מבוטלות, ונשלחת פקודה חדשה ביעד ${n("+50%")} ממחיר הכניסה, בתוקף 90 יום.</p><label class="pick"><input type="checkbox" id="d-s"><span>להוסיף גם סטופ (2 ATR מתחת לכניסה)</span></label>`, "RENEW", "חדש",
     async () => { const r = await trade("renew", {confirm:"RENEW", ticker:d.renew, use_stop:$("d-s").checked}, acct); return done(`נשלח. יעד ${n(usd(r.target))}${r.stop ? `, סטופ ${n(usd(r.stop))}` : ""}.`); });

@@ -2,7 +2,9 @@
 // החישובים זהים ל-app.py (live_row), swing.py ו-exit_orders.py.
 export const HOST = "view.graham-daily.trade";
 export const COOKIE = "gd_device";
-export const PAPER = "https://paper-api.alpaca.markets";
+const PAPER = "https://paper-api.alpaca.markets", LIVE = "https://api.alpaca.markets";
+// רק הסווינג יכול להיות בחשבון אמיתי (מזהה שלא מתחיל ב-PK). כל השאר תמיד בנייר
+export const base = a => a.live ? LIVE : PAPER;
 const DATA = "https://data.alpaca.markets";
 const POSITIONS_CSV = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/positions.csv";
 export const REPO_RAW = "https://raw.githubusercontent.com/YosefAbramovitz/graham-daily/main/";
@@ -33,7 +35,8 @@ export function envConfig(env) {
 }
 export function accounts(cfg) {
   return ACCOUNTS.filter(([, , p]) => cfg[p + "_KEY_ID"] && cfg[p + "_SECRET_KEY"])
-    .map(([id, label, p]) => ({ id, label, key: cfg[p + "_KEY_ID"], secret: cfg[p + "_SECRET_KEY"] }));
+    .map(([id, label, p]) => { const key = cfg[p + "_KEY_ID"], live = id === "swing" && !key.startsWith("PK");
+      return { id, label: live ? label + " · לייב" : label, live, key, secret: cfg[p + "_SECRET_KEY"] }; });
 }
 
 // ---------- תאריכים (מחרוזות YYYY-MM-DD) ----------
@@ -160,21 +163,22 @@ export function liveRow(p, quote, ent, fromCsv, open, today, acct, swings) {
 // ---------- אלפקה: קריאה בלבד ----------
 // מחירים ושעון השוק זהים בכל החשבונות, ולכן מפתח שנדחה מוחלף במפתח של חשבון אחר.
 // קריאת חשבון לא מוחלפת לעולם: כל מפתח פותח רק את החשבון שלו.
-async function alpaca(deps, a, url, tried = [a.id]) {
-  let r;
+async function alpaca(deps, a, path, tried = [a.id]) {
+  const url = path.startsWith("/") ? base(a) + path : path; let r;
   try {
     r = await deps.fetch(url, { method: "GET", headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret }, signal: AbortSignal.timeout(15000) });
   } catch { throw new Error("אין חיבור לאלפקה"); }
-  if (r.status === 401 && (url.startsWith(DATA) || url === PAPER + "/v2/clock")) {
+  if (r.status === 401 && (url.startsWith(DATA) || path === "/v2/clock")) {
     const b = accounts(deps.cfg).find(x => !tried.includes(x.id));
-    if (b) return alpaca(deps, b, url, [...tried, b.id]);
+    if (b) return alpaca(deps, b, path, [...tried, b.id]);
   }
   if (r.status === 401) throw new Error(`אלפקה דחתה את המפתח של חשבון ${a.label} (401). `
-    + (a.key.startsWith("PK") ? "הסוד לא מתאים למזהה, או שהמפתח הוחלף באלפקה." : "המזהה לא מתחיל ב-PK, ולכן הוא לא של חשבון נייר."));
+    + (a.live ? "המזהה לא מתחיל ב-PK, ולכן נבדק מול החשבון האמיתי, וגם שם נדחה." : a.key.startsWith("PK") ? "הסוד לא מתאים למזהה, או שהמפתח הוחלף באלפקה." : "המזהה לא מתחיל ב-PK, ולכן הוא לא של חשבון נייר."));
   if (!r.ok) throw new Error(`אלפקה השיבה ${r.status}`);
   return r.json();
 }
-export const alpacaGet = (deps, a, path) => alpaca(deps, a, PAPER + path);
+export const alpacaGet = (deps, a, path) => alpaca(deps, a, path);
+export const isSwing = o => String(o.client_order_id || "").startsWith("swing-");
 export const alpacaData = (deps, a, path) => alpaca(deps, a, DATA + path);
 const soft = p => p.catch(() => null);
 const sum = (rows, k) => round(rows.reduce((s, r) => s + r[k], 0), 2);
@@ -185,12 +189,12 @@ function balance(a) {
 }
 export async function view(deps, accts, want) {
   const a = accts.find(x => x.id === want) || accts[0], today = israelToday(deps.now());
-  const get = p => alpaca(deps, a, PAPER + p);
+  const get = p => alpaca(deps, a, p);
   const [pos, clock, open, all, csv, ...accs] = await Promise.all([
     get("/v2/positions"), soft(get("/v2/clock")), soft(get("/v2/orders?status=open&limit=500&nested=true")),
     soft(get("/v2/orders?status=all&limit=500&direction=desc&nested=true")),
     a.id === "graham" ? soft(deps.fetch(POSITIONS_CSV, { cf: { cacheTtl: 600 } }).then(r => r.ok ? r.text() : "")) : null,
-    ...accts.map(x => soft(alpaca(deps, x, PAPER + "/v2/account")))]);
+    ...accts.map(x => soft(alpaca(deps, x, "/v2/account")))]);
   const mine = accs[accts.indexOf(a)];
   if (mine && mine.status === "ACCOUNT_CLOSED") throw new Error("החשבון הזה סגור באלפקה. צריך לעדכן את המפתחות.");
   const syms = pos.map(p => p.symbol);
@@ -198,22 +202,22 @@ export async function view(deps, accts, want) {
   const flatOpen = open ? flatten(open) : null, closed = flatten(all || []);
   const csvD = csvDates(csv), fills = fillDates(closed), swings = swingEntries(closed);
   const rows = pos.map(p => liveRow(p, q && q.trades && q.trades[p.symbol], csvD[p.symbol] || fills[p.symbol] || null,
-    !!csvD[p.symbol], flatOpen, today, a.id, swings)).sort((x, y) => (y.value || 0) - (x.value || 0));
+    !!csvD[p.symbol], flatOpen, today, a.id, swings)).filter(r => !a.live || r.swing).sort((x, y) => (y.value || 0) - (x.value || 0));       // בלייב: רק מה שהסווינג קנה
   const row = o => { const [target, stop] = legs(o); return { id: o.id, ticker: o.symbol, side: o.side, status: o.status, type: o.type, qty: o.qty,
     notional: o.notional, filled_qty: o.filled_qty, limit_price: o.limit_price, stop_price: o.stop_price, filled_avg_price: o.filled_avg_price,
     tif: o.time_in_force, submitted_at: o.submitted_at, filled_at: o.filled_at, target, stop }; };
   const since = addDays(today, -30);
-  return { now: new Date(deps.now()).toISOString(), acct: a.id,
+  return { now: new Date(deps.now()).toISOString(), acct: a.id, live: a.live, others: pos.length - rows.length,
     accounts: accts.map((x, i) => { const b = balance(accs[i]); return { id: x.id, label: x.label, equity: b.equity, day_pl: b.day_pl }; }),
     market_open: clock ? clock.is_open : null, next_open: clock ? clock.next_open : null, next_close: clock ? clock.next_close : null,
     account: balance(mine), totals: { value: sum(rows, "value"), cost: sum(rows, "cost"), pl: sum(rows, "pl") },
-    orders_ok: !!open, history_ok: !!all, rows, pending: (open || []).filter(o => o.side === "buy").map(row),
+    orders_ok: !!open, history_ok: !!all, rows, pending: (open || []).filter(o => o.side === "buy" && (!a.live || isSwing(o))).map(row),
     orders: (all || []).filter(o => o.status !== "canceled" && (day(o.submitted_at) || "") >= since).slice(0, 100).map(row) };
 }
 
 // חשבון שלא נטען: עדיין מציגים את שאר הלשוניות, כדי שאפשר יהיה לעבור לחשבון אחר
 async function viewFailed(deps, accts, want, error) {
-  const accs = await Promise.all(accts.map(x => soft(alpaca(deps, x, PAPER + "/v2/account"))));
+  const accs = await Promise.all(accts.map(x => soft(alpaca(deps, x, "/v2/account"))));
   return { error, acct: (accts.find(x => x.id === want) || accts[0]).id,
     accounts: accts.map((x, i) => { const b = balance(accs[i]); return { id: x.id, label: x.label, equity: b.equity, day_pl: b.day_pl }; }) };
 }
@@ -261,11 +265,11 @@ export function fundRow([sym, name, fund], bars, since, live, today = "9999") {
 }
 // חשבון אחד בכל בקשה: מגבלת העיבוד בתוכנית החינמית היא לבקשה, ותקלה בחשבון אחד לא מפילה את האחרים
 export async function compareAccount(deps, a) {
-  const get = p => alpaca(deps, a, PAPER + p);
+  const get = p => alpaca(deps, a, p);
   const [acct, hist, closed, pos] = await Promise.all([get("/v2/account"), soft(get("/v2/account/portfolio/history?period=1A&timeframe=1D")),
     soft(get("/v2/orders?status=closed&limit=500&direction=desc")), soft(get("/v2/positions"))]);
   if (acct.status === "ACCOUNT_CLOSED") throw new Error("החשבון הזה סגור באלפקה. צריך לעדכן את המפתחות.");
-  return accountRow(a, acct, hist, closed, pos);
+  return { ...accountRow(a, acct, hist, closed, pos), live: a.live };
 }
 export async function compareFunds(deps, a, since, today = israelToday(deps.now())) {
   const symbols = FUNDS.map(f => f[0]).join(",");
