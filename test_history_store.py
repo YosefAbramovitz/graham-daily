@@ -100,6 +100,18 @@ def test_partial_data_is_refused():
         assert bad(lambda: run(cache, date(2026, 1, 16), fetcher(drop=set(UNI[:10]))))   # יום חדש בלי עשירית מהמניות
 
 
+def test_membership_source_down():
+    def down():
+        raise OSError("404")
+    with tempfile.TemporaryDirectory() as a:
+        cache = Path(a)
+        assert bad(lambda: hs.refresh(cache, date(2026, 1, 15), fetcher(), lambda: UNI, down))
+        run(cache, date(2026, 1, 15), fetcher())
+        r = hs.refresh(cache, date(2026, 1, 16), fetcher(), lambda: UNI, down)
+        assert r["changed"] and r["info"]["pit/bars.pkl.gz"]["last"] == "2026-01-16"
+        assert (cache / "pit" / "components.csv").exists()
+
+
 def test_dividend_needs_the_whole_history():
     with tempfile.TemporaryDirectory() as a:
         cache = Path(a)
@@ -147,6 +159,16 @@ def test_other_storage_errors_do_not_rebuild():
         raise AssertionError("no error")
     except ClientError:
         pass
+
+
+def test_old_symbols_become_current():
+    import survivor_build as sb
+    c = pd.DataFrame({"date": pd.to_datetime(["2014-01-02", "2015-07-01", "2022-07-01"]), "tickers": ["WLP,GCI,BRK.B", "ANTM,TGNA,BRK.B", "ELV,GCI"]})
+    ch = pd.DataFrame([["2014-12-03", "remove", "WLP", "rename", "ANTM"], ["2015-06-29", "remove", "GCI", "rename", "TGNA"],
+                       ["2022-06-28", "remove", "ANTM", "rename", "ELV"], ["2016-01-04", "remove", "BRK.B", "replacement", "X"]],
+                      columns=["date", "action", "ticker", "reason", "related"])
+    # GCI חזר אחר כך כחברה אחרת, ולכן בשורה האחרונה הוא נשאר
+    assert list(sb.current_symbols(c, ch).tickers) == ["BRK-B,ELV,TGNA", "BRK-B,ELV,TGNA", "ELV,GCI"]
 
 
 def main() -> int:
