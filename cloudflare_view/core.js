@@ -163,6 +163,8 @@ async function alpaca(deps, a, url) {
   try {
     r = await deps.fetch(url, { method: "GET", headers: { "APCA-API-KEY-ID": a.key, "APCA-API-SECRET-KEY": a.secret }, signal: AbortSignal.timeout(15000) });
   } catch { throw new Error("אין חיבור לאלפקה"); }
+  if (r.status === 401) throw new Error(`אלפקה דחתה את המפתח של חשבון ${a.label} (401). `
+    + (a.key.startsWith("PK") ? "הסוד לא מתאים למזהה, או שהמפתח הוחלף באלפקה." : "המזהה לא מתחיל ב-PK, ולכן הוא לא של חשבון נייר."));
   if (!r.ok) throw new Error(`אלפקה השיבה ${r.status}`);
   return r.json();
 }
@@ -201,6 +203,13 @@ export async function view(deps, accts, want) {
     account: balance(mine), totals: { value: sum(rows, "value"), cost: sum(rows, "cost"), pl: sum(rows, "pl") },
     orders_ok: !!open, history_ok: !!all, rows, pending: (open || []).filter(o => o.side === "buy").map(row),
     orders: (all || []).filter(o => o.status !== "canceled" && (day(o.submitted_at) || "") >= since).slice(0, 100).map(row) };
+}
+
+// חשבון שלא נטען: עדיין מציגים את שאר הלשוניות, כדי שאפשר יהיה לעבור לחשבון אחר
+async function viewFailed(deps, accts, want, error) {
+  const accs = await Promise.all(accts.map(x => soft(alpaca(deps, x, PAPER + "/v2/account"))));
+  return { error, acct: (accts.find(x => x.id === want) || accts[0]).id,
+    accounts: accts.map((x, i) => { const b = balance(accs[i]); return { id: x.id, label: x.label, equity: b.equity, day_pl: b.day_pl }; }) };
 }
 
 // ---------- השוואת חשבונות (זהה ל-api_compare ב-app.py ול-spy_sim.py) ----------
@@ -418,7 +427,7 @@ export async function handle(req, deps, page) {
   if (req.path === "/api/view" && !post) {
     const accts = accounts(cfg);
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
-    try { return json(200, { ...await view(deps, accts, q.get("acct")), trading: await deps.trade.getState(deps, "trade") === "cloud" }); } catch (e) { return json(502, { error: e.message }); }
+    try { return json(200, { ...await view(deps, accts, q.get("acct")), trading: await deps.trade.getState(deps, "trade") === "cloud" }); } catch (e) { return json(200, await viewFailed(deps, accts, q.get("acct"), e.message)); }
   }
   if (req.path === "/api/compare" && !post) {
     const accts = accounts(cfg), id = q.get("acct"), since = q.get("since");
