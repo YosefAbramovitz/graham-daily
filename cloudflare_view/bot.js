@@ -1,13 +1,13 @@
 // הבוט בענן. טלגרם שולח לכאן כל הודעה (webhook), ולכן הבוט עונה גם כשהמחשב כבוי.
 // כשהמסחר בענן (state.trade = cloud) גם התוכניות והאישורים כאן (flow.js, trade.js). אחרת הם עוברים בתור למחשב (tg_loop ב-app.py).
-import { HOST, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, ratingsFile, saveLink, sha, verifySigned, view } from "./core.js";
-import { cloudTrades, click, describe, fresh, ltr, offerPlan, offerRatings, ratingItems, say, tg } from "./flow.js";
+import { HOST, MAIN, accounts, alpacaGet, blankPage, compareFunds, flatten, holidays, isWeekday, num, ratingsFile, saveLink, sha, verifySigned, view } from "./core.js";
+import { cloudTrades, click, mainCloud, describe, fresh, ltr, offerPlan, offerRatings, ratingItems, say, tg } from "./flow.js";
 import { LABEL, alp } from "./trade.js";
 
 const ONLINE_MS = 45e3, WAIT_STEPS = 10, WAIT_MS = 2000, POLL_STEPS = 20, POLL_MS = 1000;
 const LAPTOP = ["/plan", "/swing", "/graham", "/momentum", "/ratings"];
 const HELP = "פקודות: /plan - כל התוכניות לאישור; /swing, /graham - תוכנית אחת; /momentum - איזון חודשי; /ratings - בדיקת דירוגי אנליסטים; "
-  + "/summary - סיכום היום; /link - קישורי כניסה חדשים לשני המסכים.\nשום פקודה לא נשלחת בלי לחיצה על אישור.";
+  + "/summary - סיכום היום; /link - קישור כניסה חדש למסך.\nשום פקודה לא נשלחת בלי לחיצה על אישור.";
 const OFF = "המחשב כבוי או לא מחובר, ולכן הפקודה לא בוצעה ושום הוראה לא נשלחה. נסה שוב כשהוא דולק.";
 const reply = (status, body) => ({ status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }, body: JSON.stringify(body) });
 
@@ -41,6 +41,8 @@ async function waitForLaptop(deps, u) {
 async function cloudLink(deps) {
   const tok = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
   await saveLink(deps, await sha(tok));
+  if (await mainCloud(deps)) return say(deps, `קישור כניסה חדש למסך המסחר (מאפשר לשלוח פקודות):\nhttps://${MAIN}/?t=${tok}\n\n`
+    + "אל תעביר את הקישור הלאה. הוא מבטל את הקודם: מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם החדש.");
   await say(deps, `קישורי כניסה חדשים:\n\nמסך המסחר (מאפשר לשלוח פקודות):\nהמחשב כבוי או לא מחובר, ולכן המסך הזה לא זמין. הקישור הקודם שלו עדיין תקף.\n\n`
     + `המסך בענן (עובד גם כשהמחשב כבוי):\nhttps://${HOST}/?t=${tok}\n\n`
     + "אל תעביר את הקישורים הלאה. קישור חדש מבטל את הקודם של אותו מסך: מכשיר מאושר שייכנס עם קישור ישן יוסר עד שייכנס עם החדש.");
@@ -52,7 +54,7 @@ async function onUpdate(deps, u) {
   if (cq ? String(cq.from && cq.from.id) !== chat : !m || String(m.chat && m.chat.id) !== chat) return;
   const cmd = cq ? "" : String(m.text || "").trim().split("@")[0].toLowerCase();
   if (!cq && !cmd.startsWith("/")) return;
-  const cloud = await cloudTrades(deps), on = await online(deps), queue = on && (cmd === "/link" || !cloud && (cq || LAPTOP.includes(cmd)));
+  const cloud = await cloudTrades(deps), on = await online(deps), queue = on && (cmd === "/link" && !await mainCloud(deps) || !cloud && (cq || LAPTOP.includes(cmd)));
   await deps.db.prepare("DELETE FROM updates WHERE at < ?").bind(deps.now() - 864e5).run();
   // טלגרם שולח שוב הודעה שלא קיבלה תשובה. אותו מספר לא מטופל פעמיים
   const r = await deps.db.prepare("INSERT OR IGNORE INTO updates (uid, body, at, state) VALUES (?, ?, ?, ?)")
@@ -144,15 +146,16 @@ async function laptopPoll(deps, m) {
     }
     return reply(200, { ok: true, accepted: mine });
   }
+  const main = await mainCloud(deps) ? "cloud" : "laptop";           // cloud: app.py לא שולח קישורים
   const trade = await cloudTrades(deps) ? "cloud" : "laptop";       // app.py לא שולח תזכורות בוקר כשהמסחר בענן
   await deps.db.prepare("INSERT INTO state (key, value) VALUES ('laptop', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(deps.now())).run();
   for (let i = 0; i < POLL_STEPS; i++) {
     const { results } = await deps.db.prepare("SELECT body FROM updates WHERE state = 0 ORDER BY at, uid LIMIT 20").bind().all();
-    if (results.length) return reply(200, { ok: true, trade, updates: results.map(x => JSON.parse(x.body)) });
+    if (results.length) return reply(200, { ok: true, trade, main, updates: results.map(x => JSON.parse(x.body)) });
     if (m.wait === false) break;
     await deps.sleep(POLL_MS);
   }
-  return reply(200, { ok: true, trade, updates: [] });
+  return reply(200, { ok: true, trade, main, updates: [] });
 }
 
 // מחזיר null אם הבקשה לא שייכת לבוט

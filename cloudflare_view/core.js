@@ -1,6 +1,6 @@
 // המסך בענן: קריאה, חישובים וכניסה. כל הקריאות לאלפקה בקובץ הזה הן GET. ההוראות נשלחות רק ב-trade.js.
 // החישובים זהים ל-app.py (live_row), swing.py ו-exit_orders.py.
-export const HOST = "view.graham-daily.trade";
+export const HOST = "view.graham-daily.trade", MAIN = "graham-daily.trade";      // הבוט והמחשב פונים רק ל-HOST
 export const COOKIE = "gd_device";
 const PAPER = "https://paper-api.alpaca.markets", LIVE = "https://api.alpaca.markets";
 // רק הסווינג יכול להיות בחשבון אמיתי (מזהה שלא מתחיל ב-PK). כל השאר תמיד בנייר
@@ -390,7 +390,7 @@ async function registerLink(req, deps) {
 
 // req: {method, host, path, query, cookie, origin, ua, ip, body}
 export async function handle(req, deps, page) {
-  if (req.host !== HOST) return { status: 404, headers: BASE, body: "" };
+  if (req.host !== HOST && req.host !== MAIN) return { status: 404, headers: BASE, body: "" };
   if (req.secure === false) return blankPage(403);      // רק HTTPS, כמו guard ב-app.py
   const { db } = deps, now = deps.now(), cfg = deps.cfg, q = new URLSearchParams(req.query);
   const post = req.method === "POST";
@@ -400,12 +400,12 @@ export async function handle(req, deps, page) {
     await db.prepare("DELETE FROM failures WHERE at < ?").bind(now - FAIL_MINUTES * 6e4).run();
     return (await db.prepare("SELECT COUNT(*) AS n FROM failures WHERE ip = ?").bind(req.ip).first()).n >= FAIL_LIMIT;
   };
-  if (post && req.path === "/" && q.get("t") === "link") {
+  if (post && req.host === HOST && req.path === "/" && q.get("t") === "link") {
     if (await registerLink(req, deps)) return json(200, { ok: true });
     return await locked() ? blankPage(429) : fail();
   }
   if (post && req.path === "/" && q.get("t") === "bot") return await locked() ? blankPage(429) : fail();      // חתום כבר טופל ב-bot.js
-  if (post && req.origin !== `https://${HOST}`) return json(403, { error: "origin" });
+  if (post && req.origin !== `https://${req.host}`) return json(403, { error: "origin" });
 
   let dev = null; const c = cookie(req.cookie, COOKIE);
   if (/^[0-9a-f]{64}$/.test(c)) {

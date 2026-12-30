@@ -55,6 +55,16 @@ eq("accept once", [(await laptop({ accept: [20] })).accepted, (await laptop({ ac
 await settle(); eq("accepted: cloud silent", sent.length, 0); eq("not delivered again", (await laptop({ wait: false })).updates, []);
 await update(click(20)); await settle(); eq("retry after accept", [(await laptop({ wait: false })).updates, sent.length], [[], 0]);
 await update(msg(21, "/link")); eq("link goes to laptop", (await laptop({ wait: false })).updates.length, 1); await laptop({ accept: [21] }); await settle(); eq("no cloud link", sent.length, 0);
+// הכתובת הראשית בענן: הקישור תמיד מהענן, גם כשהמחשב דולק
+eq("main not moved", (await laptop({ wait: false })).main, "laptop"); db.q.exec("INSERT INTO state (key, value) VALUES ('main', 'cloud')");
+sent = []; await update(msg(30, "/link")); await settle(); const l = await laptop({ wait: false }), mt = sent[0][1].text.match(/https:\/\/\S+/g);
+eq("main moved: one cloud link", [l.main, l.updates, sent.length, mt.length, mt[0].startsWith("https://graham-daily.trade/?t=")], ["cloud", [], 1, 1, true]);
+{ const h = (x = {}) => C.handle({ method: "GET", host: C.MAIN, secure: true, path: "/", query: "", cookie: "", origin: null, ua: "", ip: "9", body: "", ...x }, deps, "PAGE");
+  eq("main: no link, no entry", (await h()).status, 401); const r = await h({ query: "?" + mt[0].split("?")[1] }), ck = r.headers["Set-Cookie"].split(";")[0]; eq("main: link approves", [r.status, (await h({ cookie: ck })).status], [302, 200]);
+  eq("main: http refused", (await h({ secure: false, cookie: ck })).status, 403); eq("other host", (await h({ host: "x.graham-daily.trade", cookie: ck })).status, 404);
+  eq("main: origin must match the address", [(await h({ method: "POST", path: "/api/x", cookie: ck, origin: `https://${C.HOST}` })).status, (await h({ method: "POST", path: "/api/x", cookie: ck, origin: "https://evil" })).status, (await h({ method: "POST", path: "/api/x", cookie: ck, origin: `https://${C.MAIN}` })).status !== 403], [403, 403, true]);
+  eq("main: no bot endpoint", [await B.handleBot({ method: "POST", host: C.MAIN, path: "/tg", query: "", body: "{}", ip: "1", tgSecret: secret }, deps)], [null]); }
+db.q.exec("DELETE FROM state WHERE key = 'main'"); sent = [];
 // המחשב נפל אחרי שהפקודה נכנסה לתור: מתבטלת, ולא מבוצעת כשהוא חוזר
 await update(click(22)); await settle(); eq("expired", [sent.length, (await laptop({ wait: false })).updates, (await laptop({ accept: [22] })).accepted], [1, [], []]);
 // המתנה ארוכה מחזירה פקודה שהגיעה באמצע
