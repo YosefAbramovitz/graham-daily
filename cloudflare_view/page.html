@@ -544,6 +544,12 @@ async function load(){
     if (seq !== SEQ) return;
     if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+    if (d.error) {
+      TRADE = false; ACCT_NOW = d.acct; tabs(d); LAST_OK = 0; $("dot").className = "dot stale"; $("age").textContent = "לא נטען";
+      $("mkt").textContent = "…"; $("planbar").hidden = true; $("tiles").innerHTML = $("pend").innerHTML = $("ords").innerHTML = ""; $("grid").innerHTML = `<div class="empty">החשבון לא נטען.</div>`;
+      ["c-pos","c-pend","c-ord"].forEach(k => $(k).textContent = "—");
+      throw new Error(d.error);
+    }
     render(d); LAST_OK = Date.now(); $("err").innerHTML = "";
   } catch (e) {
     if (seq === SEQ) $("err").innerHTML = `<div class="err">${esc(e.message)}</div>`;

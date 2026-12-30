@@ -75,6 +75,12 @@ reset(); X.pos.AAA = { symbol: "AAA", qty: "3", avg_entry_price: "90", current_p
 eq("sell not swing", (await call("/api/trade/sell?acct=swing", { confirm: "SELL", ticker: "BBB" }))[0], 502); eq("sell other account", (await call("/api/trade/sell?acct=graham", { confirm: "SELL", ticker: "AAA" }))[0], 400);
 eq("sell", [(await call("/api/trade/sell?acct=swing", { confirm: "SELL", ticker: "AAA" }))[0], sentOrders], [200, [["CANCEL", "AAA"], ["CLOSE", "AAA"]]]);
 
+// מפתח שנדחה בחשבון אחד: מוצג איזה חשבון, ושאר הלשוניות נשארות
+{ const f = deps.fetch; cfg.ALPACA_SWING_KEY_ID = "PKbad"; deps.fetch = (u, o = {}) => (o.headers || {})["APCA-API-KEY-ID"]?.endsWith("bad") ? res({}, 401) : f(u, o); reset();
+  r = await call("/api/view?acct=swing"); eq("rejected key", [r[0], r[1].error.includes("של חשבון סווינג (401). הסוד לא מתאים"), r[1].accounts.map(a => a.equity), JSON.stringify(r[1]).includes("PKbad")], [200, true, [null, 10000, 10000], false]);
+  cfg.ALPACA_SWING_KEY_ID = "AKbad"; eq("live key", (await call("/api/view?acct=swing"))[1].error.includes("לא של חשבון נייר"), true); eq("other account loads", (await call("/api/view?acct=graham"))[1].error, undefined);
+  eq("plan says why", (await call("/api/plan?acct=swing"))[1].reason.includes("סווינג (401)"), true); cfg.ALPACA_SWING_KEY_ID = "k"; deps.fetch = f; }
+
 // ---------- טלגרם ----------
 const secret = await B.webhookSecret("tok"); let uid = 0;
 const upd = async u => { await B.handleBot({ method: "POST", host: C.HOST, path: "/tg", query: "", ip: "1", tgSecret: secret, body: JSON.stringify({ update_id: ++uid, ...u }) }, deps); while (tasks.length) await tasks.shift(); };
