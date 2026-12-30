@@ -161,6 +161,18 @@ def test_other_storage_errors_do_not_rebuild():
         pass
 
 
+def test_read_only_key_is_found_before_the_build():
+    from botocore.exceptions import ClientError
+
+    class ReadOnly(S3):
+        def put_object(self, **_):
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+    assert bad(lambda: hs.check_write(ReadOnly()))
+    s3 = S3()
+    hs.check_write(s3)
+    assert not s3.d
+
+
 def test_old_symbols_become_current():
     import survivor_build as sb
     c = pd.DataFrame({"date": pd.to_datetime(["2014-01-02", "2015-07-01", "2022-07-01"]), "tickers": ["WLP,GCI,BRK.B", "ANTM,TGNA,BRK.B", "ELV,GCI"]})

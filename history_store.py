@@ -87,6 +87,17 @@ def pull(s3, cache: Path) -> dict:
     return man
 
 
+def check_write(s3) -> None:
+    """לפני בנייה של דקות ארוכות: המפתח מורשה גם לכתוב."""
+    from botocore.exceptions import ClientError
+    try:
+        s3.put_object(Bucket=BUCKET, Key="write-test", Body=b"ok")
+        s3.delete_object(Bucket=BUCKET, Key="write-test")
+    except ClientError as exc:
+        raise Bad(f"המפתח של R2 לא מורשה לכתוב ({exc.response.get('Error', {}).get('Code')}). "
+                  "צריך הרשאת Object Read & Write על graham-history") from exc
+
+
 def push(s3, cache: Path, names: Iterable[str], info: dict, now: Optional[datetime] = None) -> dict:
     now = now or datetime.now(timezone.utc)
     prefix = f"v/{now:%Y%m%dT%H%M%S}/"
@@ -260,6 +271,7 @@ def main() -> int:
                 raise Bad("עוד אין היסטוריה ב-R2")
             print(f"הורד: {man['info']}")
             return 0
+        check_write(s3)
         import app
         res = refresh(cache, app.last_closed_day())      # רק ימים שנסגרו
         if not res["changed"]:
