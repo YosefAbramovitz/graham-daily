@@ -596,6 +596,15 @@ def api(method: str, url: str, **kw):
         return False, {"error": CLOSED_MSG}
     try:
         r = requests.request(method, url, headers=headers(), timeout=25, **kw)
+        if r.status_code == 401 and method == "GET" and url.startswith(DATA_BASE):
+            # מחירים זהים בכל החשבונות: מפתח שנדחה מוחלף באחר. חשבון והוראות - לעולם לא
+            for other in accounts_available():
+                if other == current_acct():
+                    continue
+                with using(other):
+                    r = requests.request(method, url, headers=headers(), timeout=25, **kw)
+                if r.status_code != 401:
+                    break
     except requests.RequestException as exc:
         return False, {"error": f"אין חיבור לאלפקה: {type(exc).__name__}"}
     if r.status_code not in (200, 201, 204):

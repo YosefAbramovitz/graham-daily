@@ -78,7 +78,12 @@ eq("sell", [(await call("/api/trade/sell?acct=swing", { confirm: "SELL", ticker:
 // מפתח שנדחה בחשבון אחד: מוצג איזה חשבון, ושאר הלשוניות נשארות
 { const f = deps.fetch; cfg.ALPACA_SWING_KEY_ID = "PKbad"; deps.fetch = (u, o = {}) => (o.headers || {})["APCA-API-KEY-ID"]?.endsWith("bad") ? res({}, 401) : f(u, o); reset();
   r = await call("/api/view?acct=swing"); eq("rejected key", [r[0], r[1].error.includes("של חשבון סווינג (401). הסוד לא מתאים"), r[1].accounts.map(a => a.equity), JSON.stringify(r[1]).includes("PKbad")], [200, true, [null, 10000, 10000], false]);
-  cfg.ALPACA_SWING_KEY_ID = "AKbad"; eq("live key", (await call("/api/view?acct=swing"))[1].error.includes("לא של חשבון נייר"), true); eq("other account loads", (await call("/api/view?acct=graham"))[1].error, undefined);
+  cfg.ALPACA_SWING_KEY_ID = "AKbad"; eq("live key", (await call("/api/view?acct=swing"))[1].error.includes("לא של חשבון נייר"), true); const all = Object.keys(cfg).filter(k => /KEY_ID/.test(k)); eq("prices use another key", (await call("/api/swing"))[1].quotes_ok, true); reset();
+  cfg.ALPACA_GRAHAM_KEY_ID = "PKbad"; eq("third key", await C.alpacaData(deps, C.accounts(cfg)[0], "/v2/stocks/trades/latest?symbols=AAA"), { trades: { AAA: { p: 100 } } });
+  cfg.ALPACA_MOMENTUM_KEY_ID = "PKbad"; eq("all rejected", await C.alpacaData(deps, C.accounts(cfg)[0], "/v2/stocks/trades/latest?symbols=AAA").catch(e => e.message.includes("401")), true);
+  for (const k of all) if (k !== "ALPACA_SWING_KEY_ID") cfg[k] = "k";
+  eq("orders never use another key", [(await call("/api/trade/plan?acct=swing", { confirm: "BUY", tickers: ["AAA"] }))[1].rows, sentOrders], [[], []]);
+  eq("other account loads", (await call("/api/view?acct=graham"))[1].error, undefined);
   eq("plan says why", (await call("/api/plan?acct=swing"))[1].reason.includes("סווינג (401)"), true); cfg.ALPACA_SWING_KEY_ID = "k"; deps.fetch = f; }
 
 // ---------- טלגרם ----------

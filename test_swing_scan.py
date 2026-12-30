@@ -65,6 +65,20 @@ def test_ratings():
         app._swing_universe, ratings.fetch, ss.RATINGS_FILE = keep
 
 
+def test_rejected_key_falls_to_the_next():
+    real = app.acct_keys, app.api, ss.scan_swing, ss.sys.argv
+    used, good = [], {"graham"}
+    app.acct_keys = lambda a: None if a == "main" else ("k", "s")
+    app.api = lambda *a, **k: (used.append(app.current_acct()) or app.current_acct() in good, {"error": "401"})
+    ss.scan_swing, ss.sys.argv = (lambda: 0), ["x", "swing"]
+    try:
+        assert ss.main() == 0 and used == ["swing", "graham"]
+        good.clear()
+        assert ss.main() == 1
+    finally:
+        app.acct_keys, app.api, ss.scan_swing, ss.sys.argv = real
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

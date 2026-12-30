@@ -130,16 +130,17 @@ def main() -> int:
     if what == "ratings":
         return scan_ratings()
     if what == "swing":
-        if not app.acct_keys("main"):
-            print("חסרים הסודות ALPACA_API_KEY_ID ו-ALPACA_API_SECRET_KEY")
-            return 1
-        with app.using("main"):
-            # מפתח שנדחה: להיכשל מיד ולומר למה, ולא לנסות 1,500 מניות אחת אחת
-            ok, data = app.api("GET", f"{app.DATA_BASE}/v2/stocks/trades/latest", params={"symbols": "SPY"})
-            if not ok:
-                print(f"אלפקה דחתה את המפתח ששמור ב-GitHub: {data.get('error')}")
-                return 1
-            return scan_swing()
+        # המפתח משמש רק למחירים, שזהים בכל החשבונות: אם אחד נדחה, עוברים לבא
+        for acct in ("main", "swing", "graham", "momentum"):
+            if not app.acct_keys(acct):
+                continue
+            with app.using(acct):
+                ok, data = app.api("GET", f"{app.DATA_BASE}/v2/stocks/trades/latest", params={"symbols": "SPY"})
+                if ok:
+                    return scan_swing()
+            print(f"אלפקה דחתה את המפתח של {acct} ששמור ב-GitHub: {str(data.get('error'))[:60]}")
+        print("אין ב-GitHub מפתח תקין של אלפקה")
+        return 1
     print(__doc__)
     return 2
 
