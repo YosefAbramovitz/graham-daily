@@ -13,6 +13,7 @@ export async function tg(deps, method, payload) {
 }
 export const say = (deps, text, extra) => tg(deps, "sendMessage", { chat_id: deps.cfg.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true, ...extra });
 export const ltr = t => `\u2066${t}\u2069`;
+export const mainCloud = async deps => await getState(deps, "main") === "cloud";      // הכתובת הראשית מגיעה לענן
 export const cloudTrades = async deps => await getState(deps, "trade") === "cloud";
 const usd = v => "$" + Math.round(v).toLocaleString("en-US");
 

@@ -3366,7 +3366,7 @@ _bars_job = {"running": False}
 
 TG_HELP = ("פקודות: /plan - כל התוכניות לאישור; /swing, /graham - תוכנית אחת; "
            "/momentum - איזון חודשי; /ratings - בדיקת דירוגי אנליסטים; "
-           "/summary - סיכום היום; /link - קישורי כניסה חדשים לשני המסכים.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
+           "/summary - סיכום היום; /link - קישור כניסה חדש למסך.\nשום פקודה לא נשלחת בלי לחיצה על אישור.")
 
 
 def tg_handle_message(msg: dict) -> None:
@@ -3401,7 +3401,8 @@ def tg_handle_message(msg: dict) -> None:
 # הבוט בענן (cloudflare_view/bot.js): טלגרם שולח כל הודעה ל-Cloudflare, ולכן הבוט עונה גם
 # כשהמחשב כבוי. /link ו-/summary מטופלות שם כשצריך, וכל מה שנוגע להוראות מחכה כאן בתור.
 # TG_CLOUD=0 ב-.env מחזיר את הבוט למחשב.
-_cloud = {"pause": 5, "trade": None}      # trade: cloud = הודעת הבוקר, הדירוגים והאישורים בענן
+_cloud = {"pause": 5, "trade": None, "main": None}      # trade: cloud = הודעת הבוקר, הדירוגים והאישורים בענן
+# main: cloud = הכתובת הראשית מגיעה למסך בענן, ולכן רק הענן שולח קישורים
 
 
 def cloud_bot() -> bool:
@@ -3429,6 +3430,7 @@ def _cloud_call(timeout: float = 40, **body) -> Optional[dict]:
         j = r.json() if r.status_code == 200 else None
         if isinstance(j, dict) and j.get("ok"):
             _cloud["trade"] = j.get("trade") or _cloud["trade"] or "laptop"
+            _cloud["main"] = j.get("main") or _cloud["main"] or "laptop"
             return j
         # 401/429: חתימה או שעון שגויים. הפסקה ארוכה, כדי לא להגיע לחסימת ניחושים
         _cloud["pause"] = 200 if r.status_code in (401, 429) else 5
@@ -3552,6 +3554,10 @@ def send_link_telegram(link: str, where: str = "על ה-Wi-Fi של הבית") ->
     chat = telegram_chat(bot)
     if not chat:
         return "טלגרם: לא מצאתי צ'אט. שלח לבוט הודעה כלשהי (למשל /start) והפעל מחדש."
+    if cloud_bot():
+        _cloud_call(timeout=15, wait=False)
+        if _cloud["main"] != "laptop":         # גם כשהענן לא ענה: קישור שגוי גרוע מקישור חסר
+            return "טלגרם: לא נשלח קישור. הכתובת הראשית בענן (או שהענן לא ענה); /link בבוט נותן קישור."
     text = link_message(link, f"מסך המסחר עלה. קישורים חדשים לפתיחה בטלפון, {where}:")
     try:
         r = requests.post(f"https://api.telegram.org/bot{bot}/sendMessage", timeout=15,

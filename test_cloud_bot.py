@@ -9,6 +9,7 @@ import app
 class Resp:
     def __init__(self, status, body):
         self.status_code, self._b = status, body
+        self.ok = status < 400
 
     def json(self):
         return self._b
@@ -90,6 +91,27 @@ def test_switch_back_to_laptop():
         os.environ["TG_CLOUD"] = "0"
         assert not app.cloud_bot()
     _run(check, [])
+
+
+def test_no_link_when_main_address_is_in_the_cloud():
+    real = app.telegram_chat, app.link_message
+    made = []
+    app.telegram_chat = lambda bot: "42"
+    app.link_message = lambda link, head: made.append(link) or "text"
+
+    def check(calls):
+        app._cloud["main"] = None
+        assert "/link" in app.send_link_telegram("L") and not made            # הענן לא ענה: לא שולחים קישור שגוי
+        assert "/link" in app.send_link_telegram("L") and not made            # הענן ענה שהכתובת אצלו
+        assert not any("sendMessage" in u for u, _ in calls)
+        app.send_link_telegram("L")
+        assert made == ["L"]                                                  # הכתובת חזרה למחשב
+        app._cloud["main"] = None
+    try:
+        _run(check, [Resp(500, {}), Resp(200, {"ok": True, "main": "cloud"}),
+                     Resp(200, {"ok": True, "main": "laptop"}), Resp(200, {"ok": True})])
+    finally:
+        app.telegram_chat, app.link_message = real
 
 
 def main() -> int:

@@ -1,6 +1,6 @@
 # מסך המסחר ב-Cloudflare Workers
 
-https://view.graham-daily.trade - חשבונות נייר, פוזיציות והוראות. לא תלוי במחשב הביתי.
+https://graham-daily.trade (וגם https://view.graham-daily.trade) - חשבונות נייר, פוזיציות והוראות. לא תלוי במחשב הביתי.
 
 - `core.js` - חישובים (זהים ל-`app.py` ול-`swing.py`), כניסה ומכשירים. כל הקריאות לאלפקה בו הן GET.
 - `trade.js` - התוכניות ושליחת ההוראות (זהה ל-`plans.py`, `momentum.py` ו-`app.py`), רק לכתובת של חשבונות הנייר. `flow.js` - הצעות עם כפתורים בטלגרם והודעת הבוקר.
