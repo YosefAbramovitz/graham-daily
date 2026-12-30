@@ -1,0 +1,76 @@
+name: Price history
+
+# ההיסטוריה עצמה פרטית ב-Cloudflare R2 (history_store.py). כאן רק מעדכנים אותה ומריצים עליה בדיקות.
+
+on:
+  schedule:
+    # אחרי הסגירה בניו יורק, וריצת גיבוי. אם אין יום חדש, לא מועלה כלום.
+    - cron: "23 2 * * 2-6"
+    - cron: "37 7 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "מה להריץ"
+        type: choice
+        default: update
+        options: [update, swing_sim, swing_exit_sim, survivor_sim, book_sim]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: price-history
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt flask boto3
+
+      - name: Update or download the history
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_SWING_KEY_ID: ${{ secrets.ALPACA_SWING_KEY_ID }}
+          ALPACA_SWING_SECRET_KEY: ${{ secrets.ALPACA_SWING_SECRET_KEY }}
+          ALPACA_GRAHAM_KEY_ID: ${{ secrets.ALPACA_GRAHAM_KEY_ID }}
+          ALPACA_GRAHAM_SECRET_KEY: ${{ secrets.ALPACA_GRAHAM_SECRET_KEY }}
+          ALPACA_MOMENTUM_KEY_ID: ${{ secrets.ALPACA_MOMENTUM_KEY_ID }}
+          ALPACA_MOMENTUM_SECRET_KEY: ${{ secrets.ALPACA_MOMENTUM_SECRET_KEY }}
+          WHAT: ${{ (inputs.run || 'update') == 'update' && 'update' || 'pull' }}
+        run: python history_store.py "$WHAT"
+
+      - name: Run the backtest
+        if: ${{ inputs.run && inputs.run != 'update' }}
+        env:
+          SIM: ${{ inputs.run }}
+        run: |
+          set -o pipefail
+          mkdir -p out
+          python "$SIM.py" | tee out/log.txt
+          for f in swing_results.json swing_exit_results.json variants_cache/survivor_table.csv variants_cache/book_grid.csv; do
+            [ -f "$f" ] && [ "$f" -nt out ] && cp "$f" out/ || true
+          done
+          { echo '```'; tail -c 60000 out/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # תוצאות מסוכמות בלבד, בלי מחירים
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.run && inputs.run != 'update' }}
+        with:
+          name: ${{ inputs.run }}
+          path: out/

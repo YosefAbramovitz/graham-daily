@@ -776,3 +776,7 @@ Settings → Pages → Source: `Deploy from a branch` → Branch: `main`, תיק
 זהו כלי סינון טכני-כמותי בלבד. הוא אינו ייעוץ השקעות ואינו המלצה לקנות או למכור
 נייר ערך כלשהו, ומי שבנה אותו אינו יועץ השקעות. הנתונים עשויים להיות חלקיים או
 שגויים, וכל תוצאה של בדיקה לאחור מוטה כלפי מעלה מהסיבות שפורטו למעלה.
+
+## היסטוריית המחירים בענן
+
+`history_store.py` שומר את `variants_cache` ב-Cloudflare R2 (דלי פרטי `graham-history`), ו-`.github/workflows/history.yml` מעדכן אותו אחרי כל יום מסחר. הרצה ידנית של ה-workflow מאפשרת גם להריץ בדיקה לאחור על הקבצים האלה. הסודות ב-GitHub: `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
