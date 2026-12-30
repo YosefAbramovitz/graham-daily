@@ -17,17 +17,38 @@ import pandas as pd
 import requests
 
 OUT = Path("variants_cache/pit")
-URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
-       "S%26P%20500%20Historical%20Components%20%26%20Changes%20(Updated).csv")
+BASE = "https://raw.githubusercontent.com/fja05680/sp500/master/"
+URL = BASE + "S%26P%20500%20Historical%20Components.csv"
+CHANGES = BASE + "inputs/sp500_changes.csv"
 START, END = date(2015, 1, 1), date(2025, 12, 31)
 
 
+def _csv(url: str) -> pd.DataFrame:
+    r = requests.get(url, timeout=60)
+    r.raise_for_status()                       # קובץ ששינה שם מחזיר 404, ולא רשימה ריקה
+    return pd.read_csv(io.StringIO(r.text), dtype=str)
+
+
+def current_symbols(c: pd.DataFrame, changes: pd.DataFrame) -> pd.DataFrame:
+    """הקובץ רושם כל חברה בסימול שהיה לה באותו יום, ואלפקה מחזירה את כל ההיסטוריה תחת הסימול
+    החדש. לכן בכל שורה שלפני שינוי שם מחליפים את הסימול הישן בחדש."""
+    r = changes[(changes.action == "remove") & changes.reason.isin(["rename", "domicile"]) & changes.related.notna()]
+    r = [(pd.Timestamp(x.date), x.ticker.strip(), x.related.strip()) for x in r.sort_values("date").itertuples()]
+    out = []
+    for x in c.itertuples():
+        t = {s.strip().upper() for s in x.tickers.split(",") if s.strip()}
+        for d, old, new in r:                  # לפי הסדר: שם שהוחלף פעמיים מגיע לסימול האחרון
+            if d > x.date and old in t:
+                t.discard(old)
+                t.add(new)
+        out.append(",".join(sorted(s.replace(".", "-") for s in t)))
+    return c.assign(tickers=out)
+
+
 def components() -> pd.DataFrame:
-    c = pd.read_csv(io.StringIO(requests.get(URL, timeout=60).text))
+    c = _csv(URL)
     c["date"] = pd.to_datetime(c["date"])
-    c["tickers"] = c["tickers"].map(lambda s: ",".join(sorted({t.strip().upper().replace(".", "-")
-                                                                for t in s.split(",") if t.strip()})))
-    return c
+    return current_symbols(c, _csv(CHANGES))
 
 
 def main():

@@ -207,7 +207,13 @@ def refresh(cache: Path, today: date, fetcher: Callable = fetch, uni: Callable =
     miss_file = cache / "missing.json"
     known = json.loads(miss_file.read_text(encoding="utf-8")) if miss_file.exists() else {}
     want_main = uni()
-    comp, want_pit = mem()
+    try:
+        comp, want_pit = mem()
+    except Exception as exc:  # noqa: BLE001 - מקור חיצוני. ההרכב השמור מספיק לעדכון המחירים
+        if not (cache / "pit" / "components.csv").exists():
+            raise Bad(f"הרכב S&P 500 ההיסטורי לא נטען ({type(exc).__name__})") from exc
+        print(f"הרכב S&P 500 לא נטען ({type(exc).__name__}), ממשיכים עם השמור", flush=True)
+        comp, want_pit = None, []
     info, changed = {}, False
     for name, want in (("bars.pkl.gz", want_main), ("pit/bars.pkl.gz", want_pit)):
         p = cache / name
@@ -230,7 +236,8 @@ def refresh(cache: Path, today: date, fetcher: Callable = fetch, uni: Callable =
         check(old, new)
         changed |= old is None or new.shape != old.shape
         info[name] = {"stocks": int(new.shape[1]), "first": str(new.index.min().date()), "last": str(new.index.max().date())}
-    comp.to_csv(cache / "pit" / "components.csv", index=False)
+    if comp is not None:
+        comp.to_csv(cache / "pit" / "components.csv", index=False)
     miss_file.write_text(json.dumps(known, indent=0), encoding="utf-8")
     return {"info": info, "changed": changed}
 
