@@ -143,4 +143,12 @@ eq("paper hosts only", [...X.urls].sort(), ["data.alpaca.markets", "paper-api.al
   cfg.ALPACA_SWING_KEY_ID = "AKlive"; cfg.ALPACA_GRAHAM_KEY_ID = "AKg"; reset(); await g({}); await call("/api/plan?acct=momentum");
   eq("live: host by account", [hits.filter(h => h[1] === "api.alpaca.markets" && h[0] !== "AKlive").length, hits.filter(h => h[0] === "AKg" && h[1] === "api.alpaca.markets").length, hits.filter(h => h[0] === "AKlive" && h[1] === "paper-api.alpaca.markets").length, X.urls.has("api.alpaca.markets")], [0, 0, 0, false]);
   cfg.ALPACA_SWING_KEY_ID = cfg.ALPACA_GRAHAM_KEY_ID = "PKk"; deps.fetch = f; }
+// ---------- מה היה אילו: קורא קובץ מוכן מהדלי ----------
+{ const R = (s, x) => call("/api/replay" + s, null, x), days = ["2026-12-24", "2026-12-28", "2026-12-29"], got = []; t = Date.parse("2026-12-30T12:00:00Z");
+  eq("replay: no bucket", (await R(""))[0], 503); let man = { day: "2026-12-29", prefix: "replay/p/", days };
+  deps.r2 = { get: async k => { got.push(k); if (k === "replay/latest.json") return man && { json: async () => man }; const m = k.match(/^replay\/p\/(.*)\.json$/); return m && m[1] !== "2026-12-29" ? { body: JSON.stringify({ start: m[1] }) } : null; } };
+  eq("replay: days", (await R(""))[1], { day: "2026-12-29", days, stale: false }); eq("replay: weekend", (await R("?start=2026-12-26"))[1], { start: "2026-12-28" });
+  eq("replay: bad dates", await Promise.all(["2026-12-30", "2020-01-01", "x", "../v", "2026-12-26/../x", ""].map(async s => (await R("?start=" + encodeURIComponent(s)))[0])), Array(6).fill(400));
+  eq("replay: file missing", (await R("?start=2026-12-29"))[0], 502); eq("replay: only its own files", got.every(k => k.startsWith("replay/")), true);
+  got.length = 0; eq("replay: device needed", [(await R("", { cookie: "" }))[0], got.length], [401, 0]); t += 864e5 * 5; eq("replay: stale", (await R(""))[1].stale, true); man = null; eq("replay: not computed", (await R(""))[0], 503); }
 console.log(`${n - bad}/${n} passed`); fs.rmSync(TMP, { recursive: true }); process.exitCode = bad ? 1 : 0;

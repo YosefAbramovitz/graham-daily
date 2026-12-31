@@ -346,6 +346,18 @@ export async function swingSignals(deps, a) {
   return { rows, as_of: s.as_of, at: s.at, market_ok: s.market_ok, priced: s.priced, universe: s.universe, stale: !(s.as_of >= lastClosed(deps.now())), quotes_ok: !!q };
 }
 
+// ---------- מה היה אילו (replay_build.py): תוצאות מוכנות מהדלי הפרטי, קובץ לכל יום התחלה ----------
+export async function replay(deps, start) {
+  if (!deps.r2) return json(503, { error: "הדלי של ההיסטוריה עוד לא מחובר" });
+  const f = await deps.r2.get("replay/latest.json"), m = f && await f.json();
+  if (!m || !m.days || !m.days.length) return json(503, { error: "ההדמיה עוד לא חושבה" });
+  if (start === null) return json(200, { day: m.day, days: m.days, stale: m.day < lastClosed(deps.now(), 20) });
+  const d = m.days.find(x => x >= start);                 // סוף שבוע או חג: יום המסחר הבא
+  if (day(start) !== start || start < addDays(m.days[0], -7) || !d) return json(400, { error: `אפשר לבחור מ-${m.days[0]} עד ${m.day}` });
+  const o = await deps.r2.get(`${m.prefix}${d}.json`);
+  return o ? { ...json(200, {}), body: o.body } : json(502, { error: "התוצאה לא נמצאה. נסה שוב בעוד דקה." });      // בלי לפענח: עד 400KB, ומגבלת העיבוד קטנה
+}
+
 // ---------- כניסה ומכשירים ----------
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 export const sha = async s => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -461,6 +473,7 @@ export async function handle(req, deps, page) {
     if (!accts.length) return json(503, { error: "מפתחות אלפקה עוד לא הוזנו ב-Cloudflare" });
     try { return json(200, await swingSignals(deps, accts[0])); } catch (e) { return json(502, { error: e.message }); }
   }
+  if (req.path === "/api/replay" && !post) return replay(deps, q.get("start"));
   // תצוגת התוכנית. כל מה ששולח הוראות הוא POST ל-/api/trade/, אחרי בדיקת המכשיר והמקור למעלה
   if (req.path === "/api/plan" && !post) return json(200, await deps.trade.planFor(deps, q.get("acct")));
   if (req.path.startsWith("/api/trade/") && post) {

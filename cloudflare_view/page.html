@@ -167,6 +167,21 @@ footer{color:var(--muted); font-size:12px; line-height:1.8; margin-top:28px}
     <p class="sm">השינוי ליד המחיר הוא מאז הסגירה שבה חושב האות. "סטופ" הוא 4 ATR מתחת למחיר העכשווי, לפי הכלל. ציון 0 לא נקנה בתוכנית. בבדיקה לאחור (2021-2025) התיק לפי הכלל הניב <bdi dir="ltr">11.2%</bdi> בשנה מול <bdi dir="ltr">14.7%</bdi> ב-SPY, והבדיקה סובלת מהטיית שורדים, כלומר התוצאה האמיתית כנראה נמוכה יותר. זה כלי סינון, לא המלצה לקנות או למכור.</p>
   </div>
 
+  <div id="rp" hidden>
+    <p class="sm" style="font-size:13px">מה היה קורה אילו כל חשבון היה מתחיל עם 1,000$ ביום שתבחר, ופועל מאז לפי הכללים של היום. <span id="rp-asof"></span></p>
+    <div class="foot" style="margin:0 0 12px; align-items:center"><label for="rp-d">יום התחלה</label><input type="date" id="rp-d" style="font:inherit; padding:5px 10px; border:1px solid var(--line); border-radius:10px; background:var(--paper); color:var(--ink)"><span class="sm" id="rp-w"></span></div>
+    <div id="rp-err"></div>
+    <div class="grid" id="rp-cards"><div class="empty">טוען…</div></div>
+    <h2>תשואה מצטברת</h2>
+    <div class="card plot" id="rp-plot"></div>
+    <h2>דירוג לפי תשואה</h2>
+    <div id="rp-table"></div>
+    <div id="rp-pos"></div>
+    <h2>יומן עסקאות</h2>
+    <div id="rp-log"></div>
+    <p class="sm">זו הדמיה לאחור, לא עסקאות שבוצעו. הסווינג נבדק על רשימת S&amp;P 1500 של היום, בלי חברות שיצאו מהמדד בדרך (הטיית שורדים), ולכן התוצאה שלו כנראה גבוהה מדי. גם הקרנות, מלבד S&amp;P 500, נבחרו בדיעבד לפי חמש שנים טובות. קנייה בפתיחה, שברי מניות, עלות של 0.1% לכל צד בשני החשבונות, לפני מסים. בטווח של שבועות התוצאה היא בעיקר רעש. זה כלי מעקב, לא ייעוץ השקעות.</p>
+  </div>
+
   <div id="main">
   <div class="tiles" id="tiles"></div>
   <div class="foot" id="planbar" hidden><button class="btn" id="plan">הצג תוכנית לאישור</button></div>
@@ -307,20 +322,24 @@ const REAL = `<div class="err"><b>כסף אמיתי.</b> ההוראה נשלחת
 let ACCT = localStorage.getItem("acct") || "", SEQ = 0;
 let CMP = localStorage.getItem("cmp") === "1", CMP_AT = 0, CMP_BUSY = false, ACCTS = [], PLOT = [];
 let WL = !CMP && localStorage.getItem("wl") === "1", WL_AT = 0, WL_BUSY = false, WROWS = [], WKIND = "";
-let SW = !CMP && !WL && localStorage.getItem("sw") === "1", SW_AT = 0, SW_BUSY = false, SROWS = null, SQ = "";
+let RP = !CMP && !WL && localStorage.getItem("rp") === "1", RP_AT = 0, RP_SEQ = 0, RP_ALL = false, RDATA = null, RPLOT = [];
+let SW = !CMP && !WL && !RP && localStorage.getItem("sw") === "1", SW_AT = 0, SW_BUSY = false, SROWS = null, SQ = "";
 function tabs(d){
   ACCTS = d.accounts;
-  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && !WL && !SW && a.id === d.acct}">${esc(a.label)}
+  $("tabs").innerHTML = d.accounts.map(a => `<button class="tab" data-a="${esc(a.id)}" aria-pressed="${!CMP && !WL && !SW && !RP && a.id === d.acct}">${esc(a.label)}
     <small>${n(usd(a.equity, 0))} · <span class="${dir(a.day_pl)}">${n(sgnUsd(a.day_pl))}</span> היום</small></button>`).join("")
     + `<button class="tab" data-cmp="1" aria-pressed="${CMP}">השוואת חשבונות<small>תשואה, ירידות וקרנות סל</small></button>`
     + `<button class="tab" data-wl="1" aria-pressed="${WL}">רשימת מעקב<small>מועמדות גראהם</small></button>`
-    + `<button class="tab" data-sw="1" aria-pressed="${SW}">אותות סווינג<small>אחרי הסגירה האחרונה</small></button>`;
+    + `<button class="tab" data-sw="1" aria-pressed="${SW}">אותות סווינג<small>אחרי הסגירה האחרונה</small></button>`
+    + `<button class="tab" data-rp="1" aria-pressed="${RP}">מה היה אילו<small>הדמיה מיום שתבחר</small></button>`;
   if (CMP) compare();
   if (WL) watch();
   if (SW) signals();
+  if (RP) replay();
 }
 $("tabs").addEventListener("click", e => {
   const b = e.target.closest(".tab"); if (!b) return;
+  RP = !!b.dataset.rp; localStorage.setItem("rp", RP ? "1" : "");
   SW = !!b.dataset.sw; localStorage.setItem("sw", SW ? "1" : "");
   WL = !!b.dataset.wl; localStorage.setItem("wl", WL ? "1" : "");
   CMP = !!b.dataset.cmp; localStorage.setItem("cmp", CMP ? "1" : ""); mode();
@@ -328,10 +347,11 @@ $("tabs").addEventListener("click", e => {
   if (CMP) { compare(); return; }
   if (WL) { watch(); return; }
   if (SW) { signals(); return; }
+  if (RP) { replay(); return; }
   ACCT = b.dataset.a; localStorage.setItem("acct", ACCT); LAST = {};
   BUSY = false; load();
 });
-$("now").addEventListener("click", () => { CMP_AT = WL_AT = SW_AT = 0; load(); });
+$("now").addEventListener("click", () => { CMP_AT = WL_AT = SW_AT = RP_AT = 0; load(); });
 
 // ---------- רשימת מעקב ----------
 async function watch(){
@@ -401,7 +421,7 @@ const COLOR = {swing:"var(--c-swing)", graham:"var(--c-graham)", momentum:"var(-
 const colorOf = r => r.sim ? "var(--muted)" : COLOR[r.id] || "var(--accent)";
 const key = r => `<span class="k${r.sim ? " dash" : ""}" style="background:${colorOf(r)}"></span>`;
 const nice = d => d ? d.split("-").reverse().join(".") : "—";
-function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("sw").hidden = !SW; $("main").hidden = CMP || WL || SW; }
+function mode(){ $("cmp").hidden = !CMP; $("wl").hidden = !WL; $("sw").hidden = !SW; $("rp").hidden = !RP; $("main").hidden = CMP || WL || SW || RP; }
 async function part(q){
   const r = await fetch("/api/compare?" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
   if (r.status === 401) location.reload();
@@ -437,12 +457,13 @@ function drawCompare(rows, funds){
      <td class="num ${dir(r.ret)}">${pct(r.ret)}</td><td class="num">${pct(r.maxdd)}</td><td class="num">${nice(r.since)}</td></tr>`).join("")}</tbody></table></div>`
     + (funds.some(f => f.error) ? `<div class="err">${funds.filter(f => f.error).map(f => esc(f.error)).join(" · ")}</div>` : "");
   PLOT = [...rows, ...funds.filter(f => f.symbol === "SPY")].filter(r => !r.error && r.points && r.points.length > 1);
-  plot();
+  plot("cmp-plot", PLOT);
 }
-function plot(){
-  const box = $("cmp-plot"), W = Math.max(280, box.clientWidth - 28), H = W < 500 ? 230 : 300, PL = 8, PR = 48, PT = 10, PB = 26;
+// base: הסכום שממנו נמדדת התשואה. בלעדיו: הערך ביום הראשון
+function plot(id, PLOT){
+  const box = $(id), W = Math.max(280, box.clientWidth - 28), H = W < 500 ? 230 : 300, PL = 8, PR = 48, PT = 10, PB = 26;
   if (!PLOT.length) { box.innerHTML = `<div class="sm">עוד אין מספיק היסטוריה לגרף.</div>`; return; }
-  const S = PLOT.map(r => ({r, m: new Map(r.points.map(p => [p[0], p[1] / r.points[0][1] - 1]))}));
+  const S = PLOT.map(r => ({r, m: new Map(r.points.map(p => [p[0], p[1] / (r.base || r.points[0][1]) - 1]))}));
   const days = [...new Set(PLOT.flatMap(r => r.points.map(p => p[0])))].sort(), all = S.flatMap(s => [...s.m.values()]);
   const a = Math.min(0, ...all), b = Math.max(0, ...all);
   const step = [.0025,.005,.01,.02,.025,.05,.1,.2,.25,.5,1].find(x => (b - a) / x <= 5) || 1;
@@ -461,8 +482,8 @@ function plot(){
   for (const {r, m} of S) g += `<path fill="none" stroke="${colorOf(r)}" stroke-width="2" stroke-linejoin="round"${r.sim ? ' stroke-dasharray="5 4"' : ""} d="${
     r.points.map((p, k) => `${k ? "L" : "M"}${x(days.indexOf(p[0])).toFixed(1)},${y(m.get(p[0])).toFixed(1)}`).join("")}"/>`;
   box.innerHTML = `<div class="legend">${PLOT.map(r => `<span>${key(r)}${esc(r.label)}</span>`).join("")}</div>
-    <svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" tabindex="0" aria-label="תשואה מצטברת של כל חשבון. אותם נתונים בטבלה למטה.">${g}<line id="cross" y1="${PT}" y2="${H - PB}" stroke="var(--muted)" visibility="hidden"/></svg><div class="tip" id="tip" hidden></div>`;
-  const svg = box.querySelector("svg"), tip = $("tip"), cross = $("cross"); let at = days.length - 1;
+    <svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" tabindex="0" aria-label="תשואה מצטברת של כל חשבון. אותם נתונים בטבלה למטה.">${g}<line class="cross" y1="${PT}" y2="${H - PB}" stroke="var(--muted)" visibility="hidden"/></svg><div class="tip" hidden></div>`;
+  const svg = box.querySelector("svg"), tip = box.querySelector(".tip"), cross = box.querySelector(".cross"); let at = days.length - 1;
   const show = i => {
     at = Math.max(0, Math.min(days.length - 1, i)); const X = x(at);
     cross.setAttribute("x1", X); cross.setAttribute("x2", X); cross.setAttribute("visibility", "visible");
@@ -479,7 +500,57 @@ function plot(){
   svg.addEventListener("focus", () => show(at)); svg.addEventListener("blur", hide);
   svg.addEventListener("keydown", e => { const d = {ArrowLeft:-1, ArrowRight:1}[e.key]; if (d) { e.preventDefault(); show(at + d); } });
 }
-let RT; addEventListener("resize", () => { clearTimeout(RT); RT = setTimeout(() => { if (CMP && PLOT.length) plot(); }, 150); });
+let RT; addEventListener("resize", () => { clearTimeout(RT); RT = setTimeout(() => { if (CMP && PLOT.length) plot("cmp-plot", PLOT); if (RP && RPLOT.length) plot("rp-plot", RPLOT); }, 150); });
+// ---------- מה היה אילו ----------
+async function rget(q){
+  const r = await fetch("/api/replay" + q, {cache:"no-store"}), d = await r.json().catch(() => ({error: `שגיאה ${r.status}`}));
+  if (r.status === 401) location.reload();
+  if (!r.ok) throw new Error(d.error || `שגיאה ${r.status}`);
+  return d;
+}
+async function replay(){
+  if (Date.now() - RP_AT < 1800000) return;                                   // התוצאות מתעדכנות פעם ביום
+  RP_AT = Date.now(); const seq = ++RP_SEQ, i = $("rp-d");
+  $("rp-w").textContent = "טוען…";
+  try {
+    const m = await rget("");
+    if (seq !== RP_SEQ) return;
+    i.min = m.days[0]; i.max = m.day;
+    const want = i.value || localStorage.getItem("rp-start") || "2026-09-25";
+    i.value = want < i.min ? i.min : want > i.max ? i.max : want;
+    const d = await rget("?start=" + i.value);
+    if (seq !== RP_SEQ) return;
+    RDATA = {...d, stale: m.stale}; drawReplay();
+  } catch (e) { if (seq === RP_SEQ) { RP_AT = Date.now() - 1740000; $("rp-err").innerHTML = `<div class="err">${esc(e.message)}</div>`; if (!RDATA) $("rp-cards").innerHTML = ""; } }
+  finally { if (seq === RP_SEQ) $("rp-w").textContent = ""; }
+}
+$("rp-d").addEventListener("change", () => { const v = $("rp-d").value; if (!v) return; localStorage.setItem("rp-start", v); RP_AT = 0; RP_ALL = false; replay(); });
+function drawReplay(){
+  const d = RDATA, A = d.accounts, g = A.graham;
+  const accts = [["swing", "סווינג"], ["graham", "גראהם"]].map(([id, label]) => ({...A[id], id, label, base: d.cash, since: d.start}));
+  const funds = d.funds.map(f => ({...f, sim: true, base: d.cash})), spy = funds.find(f => f.symbol === "SPY" && !f.error);
+  $("rp-asof").innerHTML = `מוצג מ-${n(nice(d.start))} עד הסגירה של ${n(nice(d.day))}.`;
+  $("rp-err").innerHTML = d.stale ? `<div class="err">ההדמיה לא התעדכנה מאז ${n(nice(d.day))}. כדאי לבדוק את ההרצות ב-GitHub.</div>` : "";
+  if (!g.first_list || g.first_list > d.start) $("rp-err").innerHTML += `<div class="empty" style="padding:12px; margin-bottom:12px">${g.first_list ? `רשימות גראהם נשמרות רק מ-${n(nice(d.lists_from || g.first_list))}. עד ${n(nice(g.first_list))} החשבון שלו נשאר במזומן, ולכן ההשוואה אליו לא הוגנת.` : "אין רשימת גראהם שמורה לתקופה הזאת, ולכן החשבון שלו נשאר במזומן."}</div>`;
+  $("rp-cards").innerHTML = [...accts, ...(spy ? [spy] : [])].map(r => `<div class="pos"><div class="ph">${key(r)}<b>${esc(r.label)}</b></div>
+    <div class="pr"><span class="price">${usd(r.equity)}</span><span class="chg ${dir(r.ret)}">${n(pct(r.ret))}</span></div>
+    <div class="crow"><span>ירידה מקסימלית</span><b>${n(pct(r.maxdd))}</b></div>${r.sim ? `<div class="crow"><span>קנייה אחת והחזקה</span></div>` : `
+    <div class="crow"><span>מזומן</span><b>${n(usd(r.cash))}</b></div>
+    <div class="crow"><span>פוזיציות פתוחות</span><b>${r.positions.length}</b></div>
+    <div class="crow"><span>קניות / מכירות</span><b>${r.buys} / ${r.sells}</b></div>`}</div>`).join("");
+  $("rp-table").innerHTML = `<div class="card"><table><thead><tr><th>שם</th><th class="num">תשואה</th><th class="num">ירידה מקסימלית</th></tr></thead><tbody>${[...accts, ...funds].filter(r => !r.error).sort((a, b) => b.ret - a.ret).map(r =>
+    `<tr><td>${r.sim ? `${esc(r.label)} <span class="sm">${n(esc(r.symbol))}</span>` : `${key(r)}<b>${esc(r.label)}</b>`}</td><td class="num ${dir(r.ret)}">${pct(r.ret)}</td><td class="num">${pct(r.maxdd)}</td></tr>`).join("")}</tbody></table></div>`
+    + (funds.some(f => f.error) ? `<div class="err">${funds.filter(f => f.error).map(f => esc(f.error)).join(" · ")}</div>` : "");
+  $("rp-pos").innerHTML = accts.filter(a => a.positions.length).map(a => `<h2>${esc(a.label)}: פוזיציות פתוחות בהדמיה</h2><div class="card"><table><thead><tr><th>מניה</th><th class="num">תשואה</th><th class="num">שווי</th><th class="num">כניסה</th><th class="num">${a.id === "swing" ? "סטופ" : "יעד"}</th><th class="num">יציאה עד</th></tr></thead><tbody>${a.positions.map(p =>
+    `<tr><td><b>${esc(p.ticker)}</b><div class="sm">${n(nice(p.entry_day))}</div></td><td class="num ${dir(p.ret)}">${pct(p.ret)}</td><td class="num">${usd(p.value)}</td><td class="num">${usd(p.entry)}</td><td class="num">${usd(p.stop ?? p.target)}</td><td class="num">${nice(p.exit_day)}</td></tr>`).join("")}</tbody></table></div>`).join("");
+  const log = accts.flatMap(a => a.trades.map(t => ({...t, a}))).sort((x, y) => y.day.localeCompare(x.day) || (x.side === y.side ? 0 : x.side === "sell" ? -1 : 1)), show = RP_ALL ? log : log.slice(0, 50);
+  $("rp-log").innerHTML = !log.length ? `<div class="empty">אין עסקאות בתקופה הזאת.</div>` : `<div class="card"><table><thead><tr><th>מניה</th><th>פעולה</th><th class="num">מחיר</th><th class="num">סכום</th><th class="num">רווח</th><th>סיבה</th></tr></thead><tbody>${show.map(t =>
+    `<tr><td>${key(t.a)}<b>${esc(t.ticker)}</b><div class="sm">${n(nice(t.day))}</div></td><td>${t.side === "buy" ? "קנייה" : "מכירה"}</td><td class="num">${usd(t.price)}</td><td class="num">${usd(t.value)}</td><td class="num ${t.side === "sell" ? dir(t.pnl) : ""}">${t.side === "sell" ? `${sgnUsd(t.pnl)}<div class="sm">${pct(t.ret)}</div>` : ""}</td><td class="sm">${esc(t.reason)}</td></tr>`).join("")}</tbody></table></div>`
+    + (show.length < log.length ? `<div class="foot"><button class="btn" id="rp-more">הצג את כל ${log.length} העסקאות</button></div>` : "");
+  RPLOT = [...accts, ...(spy ? [spy] : [])].filter(r => r.points && r.points.length > 1);
+  plot("rp-plot", RPLOT);
+}
+$("rp-log").addEventListener("click", e => { if (e.target.id === "rp-more") { RP_ALL = true; drawReplay(); } });
 async function devices(){
   try {
     const r = await fetch("/api/devices", {cache:"no-store"}), d = await r.json();

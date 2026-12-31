@@ -23,3 +23,4 @@ https://graham-daily.trade (וגם https://view.graham-daily.trade) - חשבונ
 `(await import("./test.js")).run()`. אם משנים את כללי היציאה ב-`app.py`, לעדכן גם את `core.js`.
 - התראות (`alertTick` ב-bot.js): cron `40,45,50,55 14,15 * * MON-FRI` (UTC), חשבון אחד בכל הפעלה, פעם ביום מסחר.
 - אותות הסווינג ודירוגי האנליסטים מחושבים ב-GitHub Actions (`cloud_scan.yml`, `swing_scan.py`) ונקראים מהקבצים `swing_scan.json` ו-`ratings_recent.json`. הקבצים ציבוריים, ואין בהם מידע על התיק.
+- "מה היה אילו": `replay_build.py` (ב-`history.yml`) מחשב תוצאה לכל יום התחלה בשלוש השנים האחרונות ושומר בדלי הפרטי `graham-history`. `/api/replay` רק מגיש קובץ מוכן, דרך החיבור `HIST` (R2). הכללים ב-`replay_sim.py`, משותפים עם `/replay` במחשב. שינוי בכללים: להעלות את `VERSION`.

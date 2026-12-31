@@ -104,15 +104,21 @@ def _sell(trades, day, t, p, px, reason) -> float:
 # סווינג
 # ---------------------------------------------------------------------------
 
+def swing_ready(C, H, L, V, spy: str = "SPY") -> dict:
+    """החישוב הכבד, שלא תלוי ביום ההתחלה. מי שמריץ הרבה ימי התחלה מחשב אותו פעם אחת."""
+    ind = swing.indicators(C, H, L, V)
+    sig = (ind["liquid"] & ind["uptrend"] & (ind["rsi"] < swing.RSI_MAX)).fillna(False)
+    mk = swing.market_ok(C[spy].ffill()) if spy in C.columns else None
+    return {"ind": ind, "sig": sig, "q": swing.quality(ind), "mk": mk}
+
+
 def swing_replay(O, H, L, C, V, start: str, cash: float, end: Optional[str] = None,
-                 spy: str = "SPY") -> dict:
+                 spy: str = "SPY", ready: Optional[dict] = None) -> dict:
     """O/H/L/C/V: טבלאות pandas, שורה ליום ועמודה לסימול, עם היסטוריה לפני start
     (ממוצע 200 צריך כ-10 חודשים). כסף נכנס ביום המסחר הראשון מ-start."""
     import pandas as pd
-    ind = swing.indicators(C, H, L, V)
-    sig = (ind["liquid"] & ind["uptrend"] & (ind["rsi"] < swing.RSI_MAX)).fillna(False)
-    q = swing.quality(ind)
-    mk = swing.market_ok(C[spy].ffill()) if spy in C.columns else None
+    ready = ready or swing_ready(C, H, L, V, spy)
+    ind, sig, q, mk = ready["ind"], ready["sig"], ready["q"], ready["mk"]
     idx = list(C.index)
     s0 = pd.Timestamp(start)
     s1 = pd.Timestamp(end) if end else idx[-1]
@@ -120,7 +126,7 @@ def swing_replay(O, H, L, C, V, start: str, cash: float, end: Optional[str] = No
     start_value = cash
     pos: Dict[str, dict] = {}
     trades, points = [], []
-    names = [c for c in C.columns if c != spy]
+    names = list(C.columns)
     Ov, Hv, Lv, Cv = (x.to_numpy() for x in (O, H, L, C))
     col = {c: k for k, c in enumerate(C.columns)}
     sigv, qv, atrv, momv = (sig.to_numpy(), q.to_numpy(), ind["atr"].to_numpy(),
@@ -141,7 +147,7 @@ def swing_replay(O, H, L, C, V, start: str, cash: float, end: Optional[str] = No
         s = i - 1
         market = s >= 0 and (mk is None or bool(mk.iloc[s]))
         if s >= 0 and market:
-            cand = [c for c in names if sigv[s, col[c]] and c not in busy]
+            cand = [names[k] for k in sigv[s].nonzero()[0] if names[k] != spy and names[k] not in busy]
             cand.sort(key=lambda c: -(momv[s, col[c]] if momv[s, col[c]] == momv[s, col[c]] else -9))
             for c in cand:
                 if len(pos) >= swing.MAX_POSITIONS:

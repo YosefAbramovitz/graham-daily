@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0          # replay_build.py קורא מ-git את כל הגרסאות של רשימת גראהם
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -54,6 +55,23 @@ jobs:
           ALPACA_MOMENTUM_SECRET_KEY: ${{ secrets.ALPACA_MOMENTUM_SECRET_KEY }}
           WHAT: ${{ (inputs.run || 'update') == 'update' && 'update' || 'pull' }}
         run: python history_store.py "$WHAT"
+
+      # מסך "מה היה אילו". אם ההדמיה כבר מעודכנת ליום הזה, לא קורה כלום
+      - name: Compute the what-if screen
+        if: ${{ (inputs.run || 'update') == 'update' }}
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ALPACA_SWING_KEY_ID: ${{ secrets.ALPACA_SWING_KEY_ID }}
+          ALPACA_SWING_SECRET_KEY: ${{ secrets.ALPACA_SWING_SECRET_KEY }}
+          ALPACA_GRAHAM_KEY_ID: ${{ secrets.ALPACA_GRAHAM_KEY_ID }}
+          ALPACA_GRAHAM_SECRET_KEY: ${{ secrets.ALPACA_GRAHAM_SECRET_KEY }}
+          ALPACA_MOMENTUM_KEY_ID: ${{ secrets.ALPACA_MOMENTUM_KEY_ID }}
+          ALPACA_MOMENTUM_SECRET_KEY: ${{ secrets.ALPACA_MOMENTUM_SECRET_KEY }}
+        run: python replay_build.py
 
       - name: Run the backtest
         if: ${{ inputs.run && inputs.run != 'update' }}
