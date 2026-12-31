@@ -4,7 +4,7 @@ import { minuteTick } from "./flow.js";
 import * as trade from "./trade.js";
 import PAGE from "./page.html";
 
-const makeDeps = (env, ctx) => ({ trade, db: env.DB, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
+const makeDeps = (env, ctx) => ({ trade, db: env.DB, r2: env.HIST, cfg: envConfig(env), now: () => Date.now(), fetch: (...a) => fetch(...a),
   sleep: ms => new Promise(r => setTimeout(r, ms)), later: p => ctx.waitUntil(p) });
 
 export default {
