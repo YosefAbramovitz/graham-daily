@@ -72,3 +72,17 @@ def simulate(closes: List[Tuple[str, float]], start: str, cash: float = CASH,
     return {"points": points, "equity": round(equity, 2), "start_value": cash,
             "ret": equity / cash - 1, "maxdd": mdd, "shares": shares, "since": pts[0][0],
             "day_change": round(equity - prev, 2), "price": price}
+
+
+# מס רווחי הון בישראל (25%). רק תצוגה במסך ההשוואה - לא ייעוץ מס.
+TAX_RATE = 0.25
+
+
+def after_tax(start: Optional[float], equity: Optional[float], rate: float = TAX_RATE) -> dict:
+    """שווי ותשואה אם מוכרים הכול היום ומשלמים מס על הרווח (הפסד - בלי מס).
+    מפושט: בלי קיזוז מול חשבונות אחרים, בלי הצמדה ובלי הפרשי שער."""
+    if not start or equity is None:
+        return {"equity_net": None, "ret_net": None, "tax": None}
+    tax = max(0.0, equity - start) * rate
+    net = equity - tax
+    return {"equity_net": round(net, 2), "ret_net": net / start - 1, "tax": round(tax, 2)}

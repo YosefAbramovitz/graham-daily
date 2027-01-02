@@ -47,6 +47,10 @@ bdi{direction:ltr; unicode-bidi:isolate}
     <a class="back" href="/replay">מה היה אילו (הדמיה)</a> <a class="back" href="/">חזרה למסך המסחר</a></div>
   <p class="sm">כל אסטרטגיה בחשבון paper משלה. התשואה נמדדת מהיום הראשון שבו היה כסף בחשבון.
     בחודשים הראשונים ההבדלים הם בעיקר רעש - השוואה של ממש צריכה שנה ויותר.</p>
+  <p class="sm"><b>אחרי מס 25%:</b> התשואה אם מוכרים הכול היום ומשלמים מס רווחי הון על הרווח (בלי קיזוז, הצמדה או הפרשי שער).
+    לאורך שנים ההבדל גדל: קרן שמחזיקים משלמת מס רק במכירה, ואילו גראהם (מכירה אחרי שנה) והסווינג מממשים רווחים כל שנה.
+    ב-10 שנים בתשואה של 12%-13.5% דחיית המס שווה כ-1% לשנה, ולכן האסטרטגיות צריכות לנצח את הקרן בפער גדול יותר.
+    זו המחשה בלבד, לא ייעוץ מס.</p>
   <div id="err"></div>
   <div class="cards" id="cards"><div class="card">טוען…</div></div>
   <div class="chart"><div class="sm" style="margin-bottom:6px">תשואה מצטברת מתחילת כל חשבון</div>
@@ -111,6 +115,7 @@ async function load(){
           ${r.fund ? `<div class="sm fund"><bdi>${esc(r.symbol)} · ${esc(r.fund)}</bdi></div>` : ""}
           <div class="big">${usd(r.equity)}</div>
           <div class="row"><span>תשואה</span><b class="${(r.ret || 0) >= 0 ? "up" : "down"}">${pct(r.ret)}</b></div>
+          <div class="row" title="אם מוכרים הכול היום ומשלמים 25% מס על הרווח"><span>אחרי מס 25%</span><b class="${(r.ret_net || 0) >= 0 ? "up" : "down"}">${pct(r.ret_net)}</b></div>
           <div class="row"><span>ירידה מקסימלית</span><b>${pct(r.maxdd)}</b></div>
           <div class="row"><span>מזומן</span><b>${usd(r.cash)}</b></div>
           <div class="row"><span>פוזיציות</span><b>${r.positions ?? "—"}</b></div>
